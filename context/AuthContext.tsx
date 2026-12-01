@@ -18,6 +18,12 @@ interface User {
    * An older server does not send it, which reads as false.
    */
   is_group_leader?: boolean;
+  /**
+   * The church's owner, or on its Dashboard team. With `is_admin` it decides whether the menu
+   * shows "App admins" and "Group leaders" (lib/member-types.ts). An older server does not
+   * send it, which reads as false.
+   */
+  runs_church?: boolean;
   native_notify_indie_id?: string | null;
 }
 
@@ -249,6 +255,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             id: fullUser.id, name: fullUser.name, email: fullUser.email,
             profile_picture_url: fullUser.profile_picture_url, is_admin: fullUser.is_admin,
             is_group_leader: fullUser.is_group_leader === true,
+        runs_church: fullUser.runs_church === true,
             native_notify_indie_id: fullUser.native_notify_indie_id,
           });
           if (fullUser.app) {
@@ -277,6 +284,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         id: fullUser.id, name: fullUser.name, email: fullUser.email,
         profile_picture_url: fullUser.profile_picture_url, is_admin: fullUser.is_admin,
         is_group_leader: fullUser.is_group_leader === true,
+            runs_church: fullUser.runs_church === true,
         native_notify_indie_id: fullUser.native_notify_indie_id,
       };
       setUser(u);

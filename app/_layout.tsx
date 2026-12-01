@@ -24,6 +24,9 @@ export default function RootLayout() {
         <Stack.Screen name="notifications" />
         <Stack.Screen name="notification-thread" />
         <Stack.Screen name="create-post" />
+        {/* From the menu under the person's picture, for App admins and whoever runs the church. */}
+        <Stack.Screen name="app-admins" />
+        <Stack.Screen name="group-leaders" />
       </Stack>
     </AuthProvider>
   );

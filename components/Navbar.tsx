@@ -1,5 +1,5 @@
-import React, { useCallback, useState } from 'react';
-import { StyleSheet, View, Text, TouchableOpacity, Modal } from 'react-native';
+import React, { useCallback, useRef, useState } from 'react';
+import { ScrollView, StyleSheet, View, Text, TouchableOpacity, Modal } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
@@ -7,9 +7,11 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import axios from 'axios';
 import { Avatar, CircleButton, IconName, Tile } from './ui';
+import { canManageMemberTypes } from '../lib/member-types';
 import { colors, GUTTER, shapes, TAP, text } from '../lib/theme';
 
 const API_URL = 'https://appmychurch.com/api/v1';
+const MEMBER_TYPE_CHECK_INTERVAL_MS = 30_000;
 
 /**
  * The top of every tab.
@@ -27,7 +29,7 @@ export default function Navbar({
   onAdd?: () => void;
   addLabel?: string;
 }) {
-  const { user, appData, token, logout } = useAuth();
+  const { user, appData, token, logout, refreshUser } = useAuth();
   const [drawerVisible, setDrawerVisible] = useState(false);
   const [copied, setCopied] = useState('');
   const [unreadCount, setUnreadCount] = useState(0);
@@ -35,6 +37,24 @@ export default function Navbar({
   const insets = useSafeAreaInsets();
 
   const nnSubId = user?.native_notify_indie_id;
+
+  // "App admins" and "Group leaders" are for App admins and the people who run the church
+  // (its owner and Dashboard team). Everyone else never sees the two rows.
+  const canChooseTypes = canManageMemberTypes(user);
+  // A church without the Groups tab has no use for Group leaders. The server says so in the
+  // church's `features.groups`; anything but `false` means the tab is there.
+  const hasGroups = (appData as { features?: { groups?: boolean } | null } | null)?.features?.groups !== false;
+  const lastTypeCheckAt = useRef(0);
+
+  const openMenu = () => {
+    setDrawerVisible(true);
+    // Someone who was just made an App admin gets the two rows without restarting the app:
+    // opening the menu reads their member type again, at most every half minute.
+    if (token && !canChooseTypes && Date.now() - lastTypeCheckAt.current > MEMBER_TYPE_CHECK_INTERVAL_MS) {
+      lastTypeCheckAt.current = Date.now();
+      void refreshUser();
+    }
+  };
 
   /**
    * The badge is fed by our own backend, not by a push receipt. A failed or
@@ -84,7 +104,7 @@ export default function Navbar({
     router.push('/share');
   };
 
-  const go = (path: '/profile' | '/about') => {
+  const go = (path: '/profile' | '/about' | '/app-admins' | '/group-leaders') => {
     setDrawerVisible(false);
     router.push(path);
   };
@@ -124,7 +144,7 @@ export default function Navbar({
 
       <TouchableOpacity
         style={styles.iconBtn}
-        onPress={() => setDrawerVisible(true)}
+        onPress={openMenu}
         accessibilityLabel="Your profile and menu"
         accessibilityRole="button"
       >
@@ -152,6 +172,8 @@ export default function Navbar({
               <CircleButton icon="close" onPress={() => setDrawerVisible(false)} accessibilityLabel="Close menu" />
             </View>
 
+            {/* The menu scrolls if a small phone cannot show every row. */}
+            <ScrollView bounces={false} showsVerticalScrollIndicator={false}>
             <View style={shapes.group}>
               <MenuRow icon="person-outline" label="Profile" onPress={() => go('/profile')} />
               <View style={[shapes.divider, styles.rowDivider]} />
@@ -159,6 +181,18 @@ export default function Navbar({
               <View style={[shapes.divider, styles.rowDivider]} />
               <MenuRow icon="share-outline" label="Share App" onPress={handleShare} />
             </View>
+
+            {canChooseTypes ? (
+              <View style={[shapes.group, styles.groupGap]}>
+                <MenuRow icon="shield-checkmark-outline" label="App admins" onPress={() => go('/app-admins')} />
+                {hasGroups ? (
+                  <>
+                    <View style={[shapes.divider, styles.rowDivider]} />
+                    <MenuRow icon="people-outline" label="Group leaders" onPress={() => go('/group-leaders')} />
+                  </>
+                ) : null}
+              </View>
+            ) : null}
 
             {appData?.apple_app_store_link || appData?.google_app_store_link ? (
               <View style={[shapes.group, styles.groupGap]}>
@@ -187,6 +221,7 @@ export default function Navbar({
             <View style={[shapes.group, styles.groupGap]}>
               <MenuRow icon="log-out-outline" label="Log Out" danger onPress={handleLogout} />
             </View>
+            </ScrollView>
           </View>
         </TouchableOpacity>
       </Modal>
@@ -311,6 +346,8 @@ const styles = StyleSheet.create({
     borderTopRightRadius: 24,
     paddingHorizontal: GUTTER,
     paddingTop: 8,
+    // Never taller than the screen: the rows scroll inside it instead.
+    maxHeight: '92%',
   },
   grabber: {
     alignSelf: 'center',
