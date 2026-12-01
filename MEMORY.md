@@ -399,3 +399,38 @@ T.J. found in TestFlight that the bell did nothing, so 1.5.0 was replaced the sa
 - "What's New" (T.J. approved the wording for this release): `- fresh new look` / `- events can repeat weekly or monthly` / `- join, leave and post in groups`.
 - The four store files are in `tmp/builds/` of the projects folder (`church-app-1.5.3.*`, `cc-church-1.5.3.*`). `tmp/store-submit/build-all.sh` builds all four. `asc-replace-in-review.mjs` now takes the "What's New" text from the `WHATS_NEW` environment variable (one dash line per line, e.g. `WHATS_NEW=$'- line one\n- line two' node asc-replace-in-review.mjs <apple id> <version>`); without it, it uses the text in `asc-submit.mjs`.
 - Two things that cost time: **read an upload's output, not its exit code.** A command piped through `tail` exits 0 even when `altool` printed an error (the first Apple upload failed because the Key ID was read with the wrong quotes); look for "UPLOAD SUCCEEDED" and "Successfully finished the upload to Google Play". And **this repo's remote is SSH** (`git@github.com:pagecow/app-my-church-global.git`), which does not authenticate from a Claude session: push with `git push https://github.com/pagecow/app-my-church-global.git main`.
+
+## 2026-11-30 19:30:00
+
+## 1.5.4 — Group Leaders create groups; App admins manage every group
+
+T.J., 2026-11-30: a new member type, **Group Leader**, "one below an App Admin": it lets a member create groups in the Groups tab, with full control of the groups they create, while App admins keep full authority over all groups, including those. The church picks a member's type in the dashboard (Members, Edit, "Member type").
+
+### What changed in the app, and the rules to keep
+- **The member's type comes from the server**: `is_group_leader` beside `is_admin`, in the answers of log-in, sign-up and `GET /user`. `context/AuthContext.tsx` keeps it on `user` (an older server sends nothing, which reads as false). Nothing in the app sets it.
+- **"Create group" shows to App admins and Group Leaders** (`canCreateGroups`, `lib/group-permissions.ts`), on the Groups tab's plus button and on the New Group screen. Whoever creates a group is its owner on the server, and the owner's menu (Members, Requests, Settings, delete) was already there, so a Group Leader needs nothing more to run their groups.
+- **The button appears without restarting the app.** Coming to the Groups tab re-reads the member's type (`refreshUser`) for someone who cannot create yet, at most once every 30 seconds. Before this the type was only read when the app started, so a member who had just been made a Group Leader saw nothing change.
+- **An App admin and a private group they are not in.** The app used to offer them "Ask to join" and they waited for the owner; the group's menu only showed to members. Now the server lets a church admin in at once, so the app offers "Join" / "Join group" (`joinsAtOnce`, `joinActionFor(group, user)`, `groupNotice(group, user)`), and the group screen shows Members, Requests and Settings to whoever manages the group, joined or not (`canManageGroup`). They still have to join to see or post in the feed.
+- **Whoever manages a group can delete posts and comments in it**: the group screen passes `isAdmin={canManage}` to `PostCard` (its owner, its group admins, App admins). The server allows the same people. On the Home feed nothing changed.
+- A Group Leader gets nothing in a group someone else created, and nothing outside Groups (no "Add video", no events).
+- Identical in both apps: `lib/group-permissions.ts`, `app/(tabs)/groups.tsx`, `app/group/create.tsx`, `app/group/[id]/index.tsx`, `tests/groups.test.mjs`, `tests/group-leader.test.mjs` (new, part of `npm test`). `context/AuthContext.tsx` differs between the apps and got the same three lines in each.
+
+### The server changes that go with it (website repo, deployed 2026-11-30 before the store files were built)
+- `POST /api/v1/groups` accepts App admins and Group Leaders ("Only church admins and group leaders can create groups" for everyone else).
+- A church admin's request to join any group is approved at once. Installed versions before 1.5.4 get this too: their "Ask to join" lets an App admin straight in.
+- A group's owner and group admins may delete posts and comments in their group.
+- Details: `lib/groups/README.md` and "Member types" in `CLAUDE.md` in the website repo.
+
+### How it was checked
+- `npm run typecheck` and `npm test` pass in both apps.
+- The server rules were run end to end against the live site with throwaway members in the Example Church (32 checks: a plain member is refused, a Group Leader creates and runs a group, an App admin joins at once, manages and deletes it), then cleaned up.
+- A Release build of this code on the iPhone 16 Pro simulator, in a signed-in App admin's session at the Grace Church demo: the Groups tab ("Join" on a private group), a private group not joined (the note, "Join group", Members, Requests, Settings), its roster, a joined group, the New Group screen. Looked at, nothing joined or created.
+- **Not checked on a device: a Group Leader's own view** (it is the same rule that shows an admin's plus button), **Android, and the CC Church app.**
+
+### Where 1.5.4 stands (2026-11-30)
+- Built from commit `cae7f57`. `app.json`: version 1.5.4, iOS build "1.5.4", Android versionCode 30.
+- **Google Play** (`com.amc.appmychurchglobal`): 1.5.4 (30) uploaded straight to the **production** track (it had 29).
+- **Apple** (Apple id 6736629497): 1.5.3 was live and nothing was in review, so version 1.5.4 was created with the new build (`node asc-replace-in-review.mjs 6736629497 1.5.4` in `tmp/store-submit/` of the projects folder, after `xcrun altool --upload-app`). State: WAITING_FOR_REVIEW, releases by itself when approved.
+- "What's New": `- group leaders can create groups` / `- bug fixes`. Written without asking, because T.J. had said to push everything to production without his approval; he was told the wording.
+- The four store files are in `tmp/builds/` of the projects folder (`church-app-1.5.4.*`, `cc-church-1.5.4.*`); the 1.5.3 files are in `tmp/builds/superseded/1.5.3-released/`.
+- Three things that cost time. **Apple processed one build in about four minutes and the other in more than ten.** Until then `asc-replace-in-review.mjs` stops with "no processed build ... (none uploaded)" (exit code 3): wait and run it again, never upload a second time. `node asc-builds.mjs <apple id>` (read-only, same folder) lists what Apple holds; `node asc-state.mjs` lists each app's versions, "What's New" and open reviews. **In zsh never name a loop variable `path`**: it is tied to `PATH`, and every command after it is "command not found". **`strings` reading from a pipe found nothing on this Mac**: write the bundle to a file first (`unzip -p <aab> base/assets/index.android.bundle > file`), then search it.
