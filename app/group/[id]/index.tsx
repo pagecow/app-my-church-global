@@ -30,6 +30,7 @@ import { useAccent } from '../../../lib/churchColor';
 import { groupFeedEndpoint } from '../../../lib/group-feed';
 import {
   canLeaveGroup,
+  canManageGroup,
   canPostInGroup,
   groupNotice,
   joinActionFor,
@@ -61,11 +62,11 @@ export default function GroupDetailScreen() {
   // Every member may post in their groups, even when the church keeps "All app users can
   // post in the app" off: that setting is only for the Home feed.
   const canPost = canPostInGroup(group);
-  const joinAction = joinActionFor(group);
-  const notice = groupNotice(group);
-  const canManage = Boolean(
-    group?.my_role === 'owner' || group?.my_role === 'admin' || user?.is_admin
-  );
+  // An App admin is let in to any group at once, so they are offered "Join group", not "Ask to join".
+  const joinAction = joinActionFor(group, user);
+  const notice = groupNotice(group, user);
+  // The group's owner and group admins, and an App admin in any group, joined or not.
+  const canManage = canManageGroup(group, user);
 
   useEffect(() => {
     AsyncStorage.getItem('appId').then(setAppId);
@@ -225,7 +226,9 @@ export default function GroupDetailScreen() {
         ) : null}
       </View>
 
-      {isMember ? (
+      {/* A member sees the group's menu. So does an App admin who has not joined: they have
+          full authority over every group, so Members, Requests and Settings open for them too. */}
+      {isMember || canManage ? (
         <View style={[shapes.group, styles.block]}>
           <ActionRow
             icon="people-outline"
@@ -302,7 +305,9 @@ export default function GroupDetailScreen() {
             post={item}
             userId={user?.id || ''}
             token={token || ''}
-            isAdmin={Boolean(user?.is_admin)}
+            // Whoever manages the group may delete what is posted in it: its owner and group
+            // admins, and App admins (the server allows the same people).
+            isAdmin={canManage}
           />
         )}
         keyExtractor={(item) => String(item.id)}

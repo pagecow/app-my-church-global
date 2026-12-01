@@ -16,6 +16,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAuth } from '../../context/AuthContext';
 import { EmptyState, GroupLabel, IconName, SheetHeader } from '../../components/ui';
 import { GroupVisibility, groupsApi, groupsErrorMessage } from '../../lib/groups';
+import { canCreateGroups } from '../../lib/group-permissions';
 import { useAccent } from '../../lib/churchColor';
 import { colors, GUTTER, shapes, TAP, text } from '../../lib/theme';
 
@@ -28,8 +29,9 @@ export default function CreateGroupScreen() {
   const [visibility, setVisibility] = useState<GroupVisibility>('private');
   const [submitting, setSubmitting] = useState(false);
 
-  const isAdmin = Boolean(user?.is_admin);
-  const canSubmit = isAdmin && name.trim().length > 0 && !submitting;
+  // App admins and Group Leaders create groups. Whoever creates one is its owner.
+  const canCreate = canCreateGroups(user);
+  const canSubmit = canCreate && name.trim().length > 0 && !submitting;
 
   const submit = async () => {
     if (!canSubmit || !token) return;
@@ -55,11 +57,11 @@ export default function CreateGroupScreen() {
     }
   };
 
-  if (!isAdmin) {
+  if (!canCreate) {
     return (
       <View style={shapes.page}>
         <SheetHeader title="New Group" cancelLabel="Close" onCancel={() => router.back()} />
-        <EmptyState icon="lock-closed-outline" title="Only church admins can create groups." />
+        <EmptyState icon="lock-closed-outline" title="Only church admins and group leaders can create groups." />
       </View>
     );
   }

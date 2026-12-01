@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   Alert,
   RefreshControl,
@@ -15,12 +15,16 @@ import { useAuth } from '../../context/AuthContext';
 import Navbar from '../../components/Navbar';
 import { Button, Chip, EmptyState, Loading, Notice, SectionTitle, Tile } from '../../components/ui';
 import { Group, groupsApi, groupsErrorMessage } from '../../lib/groups';
+import { canCreateGroups, joinsAtOnce } from '../../lib/group-permissions';
 import { colors, GUTTER, shapes, text } from '../../lib/theme';
 
 interface Section {
   title: string;
   data: Group[];
 }
+
+/** How often the Groups tab may re-read the person's member type when it comes into view. */
+const MEMBER_TYPE_CHECK_INTERVAL_MS = 30_000;
 
 const stateLabel = (group: Group) => {
   if (group.membership_state === 'active') {
@@ -33,7 +37,7 @@ const stateLabel = (group: Group) => {
 };
 
 export default function GroupsScreen() {
-  const { token, user, appData } = useAuth();
+  const { token, user, refreshUser } = useAuth();
   const router = useRouter();
 
   const [groups, setGroups] = useState<Group[]>([]);
@@ -42,7 +46,23 @@ export default function GroupsScreen() {
   const [error, setError] = useState<string | null>(null);
   const [requestingId, setRequestingId] = useState<string | null>(null);
 
-  const isAdmin = Boolean(user?.is_admin);
+  // App admins and Group Leaders create groups (lib/group-permissions.ts).
+  const canCreate = canCreateGroups(user);
+  const lastTypeCheck = useRef(0);
+
+  // A church makes someone a Group Leader (or an App admin) in its dashboard while they have
+  // the app open. Coming to this tab reads their member type again, so the "Create group"
+  // button appears without restarting the app. Only for someone who cannot create yet, and
+  // no more than once in a while.
+  useFocusEffect(
+    useCallback(() => {
+      if (!token || canCreate) return;
+      if (Date.now() - lastTypeCheck.current < MEMBER_TYPE_CHECK_INTERVAL_MS) return;
+      lastTypeCheck.current = Date.now();
+      void refreshUser();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [token, canCreate])
+  );
 
   const load = useCallback(async () => {
     // Nothing to ask for: stop both spinners, or a pull-to-refresh would spin forever.
@@ -121,6 +141,8 @@ export default function GroupsScreen() {
     const label = stateLabel(group);
     const isMember = group.membership_state === 'active';
     const isPrivate = group.visibility === 'private';
+    // An App admin is let in to any group at once, so they "Join" a private group too.
+    const mustAsk = !joinsAtOnce(group, user);
     return (
       <TouchableOpacity
         style={[styles.row, isMember ? styles.rowMember : null]}
@@ -155,8 +177,8 @@ export default function GroupsScreen() {
           <Chip label="Requested" />
         ) : (
           <Button
-            label={isPrivate ? 'Ask to join' : 'Join'}
-            kind={isPrivate ? 'tinted' : 'primary'}
+            label={mustAsk ? 'Ask to join' : 'Join'}
+            kind={mustAsk ? 'tinted' : 'primary'}
             size="small"
             loading={requestingId === group.id}
             onPress={() => requestAccess(group)}
@@ -171,7 +193,7 @@ export default function GroupsScreen() {
     <View style={shapes.page}>
       <Navbar
         title="Groups"
-        onAdd={isAdmin ? () => router.push('/group/create') : undefined}
+        onAdd={canCreate ? () => router.push('/group/create') : undefined}
         addLabel="Create group"
       />
       {error ? (
@@ -194,7 +216,7 @@ export default function GroupsScreen() {
           <EmptyState
             icon="people-outline"
             title={error ? 'Groups could not be loaded.' : 'No groups yet.'}
-            hint={isAdmin && !error ? 'Tap the plus button above to create the first group.' : undefined}
+            hint={canCreate && !error ? 'Tap the plus button above to create the first group.' : undefined}
           />
         ) : null}
         {sections.map((section, sectionIndex) => (

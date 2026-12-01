@@ -3,13 +3,13 @@
     "name": "Church App",
     "slug": "app-my-church-global",
     "scheme": "appmychurch",
-    "version": "1.5.3",
+    "version": "1.5.4",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "buildNumber": "1.5.3",
+      "buildNumber": "1.5.4",
       "bundleIdentifier": "com.amc.appmychurchglobal",
       "entitlements": {
         "com.apple.developer.declared-age-range": true
@@ -28,7 +28,7 @@
       },
       "package": "com.amc.appmychurchglobal",
       "googleServicesFile": "./google-services.json",
-      "versionCode": 29,
+      "versionCode": 30,
       "permissions": [
         "CAMERA",
         "RECORD_AUDIO",

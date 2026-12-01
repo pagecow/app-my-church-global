@@ -12,6 +12,12 @@ interface User {
   email: string;
   profile_picture_url: string | null;
   is_admin: boolean;
+  /**
+   * A Group Leader: one step below an App admin. May create groups in the Groups tab and
+   * owns the groups they create (lib/group-permissions.ts). Set in the church's dashboard.
+   * An older server does not send it, which reads as false.
+   */
+  is_group_leader?: boolean;
   native_notify_indie_id?: string | null;
 }
 
@@ -242,6 +248,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setUser({
             id: fullUser.id, name: fullUser.name, email: fullUser.email,
             profile_picture_url: fullUser.profile_picture_url, is_admin: fullUser.is_admin,
+            is_group_leader: fullUser.is_group_leader === true,
             native_notify_indie_id: fullUser.native_notify_indie_id,
           });
           if (fullUser.app) {
@@ -269,6 +276,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const u = {
         id: fullUser.id, name: fullUser.name, email: fullUser.email,
         profile_picture_url: fullUser.profile_picture_url, is_admin: fullUser.is_admin,
+        is_group_leader: fullUser.is_group_leader === true,
         native_notify_indie_id: fullUser.native_notify_indie_id,
       };
       setUser(u);

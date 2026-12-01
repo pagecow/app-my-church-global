@@ -13,6 +13,39 @@ type GroupFacts = Partial<
   Pick<Group, 'membership_state' | 'status' | 'visibility' | 'my_role' | 'member_count' | 'has_pending_request'>
 >;
 
+/**
+ * The few things about the signed-in person these rules read: their member type in the
+ * church. `is_admin` is an App admin; `is_group_leader` is a Group Leader, one step below
+ * (set in the church's dashboard, and sent by the server beside `is_admin`).
+ */
+type PersonFacts = { is_admin?: boolean | null; is_group_leader?: boolean | null };
+
+const isChurchAdmin = (person: PersonFacts | null | undefined) => person?.is_admin === true;
+
+/**
+ * May the person create a group? App admins and Group Leaders may; a plain member may not.
+ * This is what shows the "Create group" button on the Groups tab. The server enforces the
+ * same rule (`canCreateGroups` in the website's `lib/member-types.ts`), and whoever creates
+ * a group is its owner, which is what gives a Group Leader full control of their groups.
+ */
+export function canCreateGroups(person: PersonFacts | null | undefined): boolean {
+  return person?.is_admin === true || person?.is_group_leader === true;
+}
+
+/**
+ * May the person manage this group (its settings, members and requests, and deleting what
+ * is posted in it)? The group's owner and group admins, and an App admin in any group of
+ * their church, joined or not: App admins have full authority over every group, including
+ * the ones Group Leaders create. Being a Group Leader gives nothing in someone else's group.
+ */
+export function canManageGroup(
+  group: GroupFacts | null | undefined,
+  person: PersonFacts | null | undefined
+): boolean {
+  if (!group) return false;
+  return group.my_role === 'owner' || group.my_role === 'admin' || isChurchAdmin(person);
+}
+
 const isMember = (group: GroupFacts | null | undefined) => group?.membership_state === 'active';
 const isArchived = (group: GroupFacts | null | undefined) => group?.status === 'archived';
 const hasPendingRequest = (group: GroupFacts | null | undefined) =>
@@ -33,31 +66,44 @@ export function canPostInGroup(group: GroupFacts | null | undefined): boolean {
 }
 
 /**
- * The button that lets someone who is not in the group in: "Join group" for a public one
- * (the server lets them in at once) and "Ask to join" for a private one (an owner or admin
- * approves). `null` when there is nothing to press: they are already in, they already asked,
- * or the group is archived and takes no new members.
+ * Does joining let this person in at once? Yes for a public group, and yes for an App admin
+ * in any group: the server lets a church admin in without anyone's approval
+ * (`joinsWithoutApproval` on the website). Everyone else asks, and waits, for a private one.
+ */
+export function joinsAtOnce(
+  group: GroupFacts | null | undefined,
+  person?: PersonFacts | null
+): boolean {
+  return group?.visibility !== 'private' || isChurchAdmin(person);
+}
+
+/**
+ * The button that lets someone who is not in the group in: "Join group" when the server lets
+ * them in at once (a public group, or an App admin in any group) and "Ask to join" for a
+ * private one (an owner or admin approves). `null` when there is nothing to press: they are
+ * already in, they already asked, or the group is archived and takes no new members.
  */
 export function joinActionFor(
-  group: GroupFacts | null | undefined
+  group: GroupFacts | null | undefined,
+  person?: PersonFacts | null
 ): { label: string; kind: 'primary' | 'tinted' } | null {
   if (!group || isMember(group) || isArchived(group) || hasPendingRequest(group)) return null;
-  return group.visibility === 'private'
-    ? { label: 'Ask to join', kind: 'tinted' }
-    : { label: 'Join group', kind: 'primary' };
+  return joinsAtOnce(group, person)
+    ? { label: 'Join group', kind: 'primary' }
+    : { label: 'Ask to join', kind: 'tinted' };
 }
 
 /** The grey note at the top of a group, or `null` when there is nothing to say. */
-export function groupNotice(group: GroupFacts | null | undefined): string | null {
+export function groupNotice(group: GroupFacts | null | undefined, person?: PersonFacts | null): string | null {
   if (!group) return null;
   if (isMember(group)) {
     return isArchived(group) ? 'This group is archived. It no longer takes new posts or new members.' : null;
   }
   if (isArchived(group)) return 'This group is archived and no longer takes new members.';
   if (hasPendingRequest(group)) return 'Your request to join is waiting for approval.';
-  return group.visibility === 'private'
-    ? 'This is a private group. Ask to join to see the feed.'
-    : 'Join this group to see the feed.';
+  return joinsAtOnce(group, person)
+    ? 'Join this group to see the feed.'
+    : 'This is a private group. Ask to join to see the feed.';
 }
 
 /** Whether the group screen offers "Leave group": only to someone who is in the group. */

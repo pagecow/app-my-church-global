@@ -151,7 +151,8 @@ test('leaving: what a member, an owner and a lone owner are told', () => {
 
 test('the screens use those rules', () => {
   const screen = code('app/group/[id]/index.tsx');
-  assert.match(screen, /joinActionFor\(group\)/);
+  // The signed-in person is passed in: an App admin is let in at once (tests/group-leader.test.mjs).
+  assert.match(screen, /joinActionFor\(group, user\)/);
   assert.match(screen, /groupsApi\.requestToJoin\(token, group\.id\)/);
   assert.match(screen, /groupsApi\.leaveGroup\(token, group\.id\)/);
   assert.match(screen, /Leave group/);
