@@ -67,14 +67,6 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
-        name="groups"
-        options={{
-          title: 'Groups',
-          tabBarIcon: tabIcon('people', 'people-outline'),
-          ...hiddenUnless(features.groups),
-        }}
-      />
-      <Tabs.Screen
         name="videos"
         options={{
           title: 'Videos',
@@ -88,6 +80,14 @@ export default function TabLayout() {
           title: 'Events',
           tabBarIcon: tabIcon('calendar', 'calendar-outline'),
           ...hiddenUnless(features.events),
+        }}
+      />
+      <Tabs.Screen
+        name="groups"
+        options={{
+          title: 'Groups',
+          tabBarIcon: tabIcon('people', 'people-outline'),
+          ...hiddenUnless(features.groups),
         }}
       />
       <Tabs.Screen

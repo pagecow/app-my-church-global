@@ -9,6 +9,7 @@ import { Avatar, Button, CircleButton } from './ui';
 import { themedStyles, useAccent } from '../lib/churchColor';
 import { CARD_GAP, colors, GUTTER, radius, TAP } from '../lib/theme';
 import { ReactionBook, setReactionInThread, toggleReaction } from '../lib/reactions';
+import { videoLinkOfPost } from '../lib/post-video-link';
 
 // The app's own praying-hands artwork, already trimmed, sized and coloured
 // (made from assets/prayingHand*.png). They are NOT recoloured with `tintColor`:
@@ -204,6 +205,9 @@ export const PostCard: React.FC<PostCardProps> = ({
     (!activeMedia?.media_type || String(activeMedia.media_type).startsWith('image/'))
       ? activeMedia.media_url
       : undefined;
+  // A post the Videos screen made opens its picture in the video's own link.
+  // Every other post keeps opening its pictures full screen.
+  const videoLink = videoLinkOfPost(post);
 
   useEffect(() => {
     if (!activeImageUrl) return;
@@ -855,19 +859,32 @@ export const PostCard: React.FC<PostCardProps> = ({
                 </View>
               ) : (
                 <TouchableOpacity
-                  activeOpacity={0.95}
+                  activeOpacity={videoLink ? 0.8 : 0.95}
                   onPress={() => {
+                    if (videoLink) {
+                      openExternalLink(videoLink);
+                      return;
+                    }
                     const imageIndex = imageMedia.findIndex((media: any) => media.media_url === item.media_url);
                     if (imageIndex < 0) return;
                     setViewerIndex(imageIndex);
                     setViewerVisible(true);
                   }}
+                  accessibilityRole={videoLink ? 'link' : 'button'}
+                  accessibilityLabel={videoLink ? 'Open video' : 'View photo'}
                 >
                   <Image
                     source={{ uri: item.media_url }}
                     style={[styles.postImage, { aspectRatio: clampAspectRatio(postImageAspectRatio) }]}
                     resizeMode="contain"
                   />
+                  {videoLink ? (
+                    <View style={[StyleSheet.absoluteFill, styles.videoLinkOverlay]} pointerEvents="none">
+                      <View style={styles.videoLinkButton}>
+                        <Ionicons name="open-outline" size={24} color={colors.ink} />
+                      </View>
+                    </View>
+                  ) : null}
                 </TouchableOpacity>
               )
             }
@@ -1262,6 +1279,19 @@ const useStyles = themedStyles((accent) => StyleSheet.create({
   linkPreviewHint: { fontSize: 13, color: colors.inkMuted, marginTop: 2 },
   galleryWrap: { marginBottom: 2 },
   postImage: { width: MEDIA_WIDTH, backgroundColor: colors.fillSoft },
+  videoLinkOverlay: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: 'rgba(0, 0, 0, 0.15)',
+  },
+  videoLinkButton: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   postVideoWrap: { width: MEDIA_WIDTH, backgroundColor: colors.black },
   postVideo: { width: MEDIA_WIDTH, aspectRatio: 16 / 9, backgroundColor: colors.black },
   galleryDots: {
