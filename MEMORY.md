@@ -472,3 +472,24 @@ T.J., 2026-12-01: "in the apps in the menu in the top right corner that you can 
 - "What's New": `- app admins can add app admins and group leaders in the app` / `- bug fixes`. Proposed to T.J. with "I will use that unless you give me other wording"; he chose "Replace now" without changing it. It does not have 1.5.4's line (`- group leaders can create groups`), and it cannot be edited while the version waits for review.
 - The store files are in `tmp/builds/` of the projects folder (`church-app-1.5.5.ipa`, `church-app-1.5.5.aab`), the 1.5.4 files are in `tmp/builds/superseded/1.5.4-replaced-in-apple-review/`. Each was checked before upload: version 1.5.5 in the iPhone file, and the new screens' words in both files' JavaScript.
 - One thing that cost time: **a background command in a Claude session is cut off after ten minutes**, and the four builds take about seventeen. Start them with `nohup zsh tmp/store-submit/build-all.sh > tmp/builds/build-all.out 2>&1 &` and watch `tmp/builds/build-status.txt` for "ALL DONE".
+
+## 2026-12-09 06:45:00
+
+## 1.5.6 — Groups is the fourth tab; a video's Home picture opens its link
+
+T.J., 2026-12-09: the tabs are Home, Videos, Events, Groups, Give. And when the Videos screen makes a Home post, the post's picture must open the same external video as the Videos screen instead of opening the picture full screen.
+
+### What changed
+- Both apps' tab layouts now use the new order. `app-my-church/components/dash/AppHomePreview.tsx` and the website's `APP_TABS` / plan wording were changed to match. `tests/post-video-link.test.mjs` reads the tab order in each app.
+- `PostCard.tsx` asks `videoLinkOfPost(post)` (`lib/post-video-link.ts`, identical in both apps). A picture with a link opens it with the existing `openExternalLink` and shows the same white open-link badge as the Videos screen. An ordinary post keeps opening its picture full screen.
+- The server sends `video_link`. `app-my-church/lib/server/post-video-links.ts` matches a post's `post_media` picture to `videos.imageUrl` for the same app, then `videoLinkOf` returns the external link. No schema change and no backfill: old video posts work, including a post whose words were edited. `GET /api/v1/posts`, `GET /api/v1/posts/:id` and `PATCH /api/v1/posts/:id` attach it; older app versions ignore the extra field.
+- Website commit `2c84df9` deployed first. Verified live against Life in Him's public feed: a video post returns its YouTube link and ordinary posts return null.
+- App commits: this repo `e987df3`, CC Church `b69d143`. Both `app.json` now version 1.5.6, iOS build 1.5.6; Android versionCode 32 here and 48 in CC Church.
+
+### Where 1.5.6 stands
+- **Google Play** (`com.amc.appmychurchglobal`): production 1.5.6 (32), read back from the production track.
+- **Apple** (Apple id 6736629497): 1.5.6 WAITING_FOR_REVIEW since 12:39 UTC, release AFTER_APPROVAL, build 1.5.6.
+- "What's New" (T.J. chose): `- videos now open from the Home feed` / `- Groups tab moved after Events` / `- bug fixes`.
+- Store files: `tmp/builds/church-app-1.5.6.ipa` and `church-app-1.5.6.aab`. Each bundle was opened and checked for `video_link` and `Open video`; the iPhone Info.plist says 1.5.6.
+- Checks: both apps' `npm run typecheck` and `npm test` (62 tests each), website `npx tsc --noEmit`, `npm test` (585 tests) and `npm run build`; iOS Expo export for both apps. **Not checked on a phone:** actually tapping a video thumbnail.
+- The four builds came from `tmp/store-submit/build-all-1.5.6.sh`. It needs `PATH=/opt/homebrew/bin:$PATH` (fastlane) and `ANDROID_HOME=$HOME/Library/Android/sdk`; the old script had neither on this shell's path.
