@@ -1,16 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View, Text, FlatList, RefreshControl, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '../context/AuthContext';
-import axios from 'axios';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useRouter } from 'expo-router';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { EmptyState, Loading, StackHeader } from '../components/ui';
+import { OfflineEmpty, OfflineNotice } from '../components/OfflineNotice';
 import { themedStyles } from '../lib/churchColor';
 import { colors, GUTTER, radius, shapes, text } from '../lib/theme';
 import { notificationTarget, parsePushData } from '../lib/notifications';
-
-const API_URL = 'https://appmychurch.com/api/v1';
+import { isNoConnectionError, savedKeys } from '../lib/saved-data-rules';
+import { useOnline } from '../lib/saved-data';
+import { notificationsQuery } from '../lib/server-data';
 
 const formatTimeAgo = (dateString: string) => {
   const now = new Date();
@@ -59,15 +60,30 @@ const stripHtml = (html: string) => {
  */
 export default function NotificationsScreen() {
   const styles = useStyles();
-  const { token, user } = useAuth();
+  const { token, user, appId } = useAuth();
   const router = useRouter();
-  const [notifications, setNotifications] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const online = useOnline();
+  const nnId = user?.native_notify_indie_id;
+  const ready = Boolean(token && appId && nnId);
+
+  // Saved on the phone and loaded in the background after Home: the list shows at once
+  // and refreshes quietly (lib/saved-data.ts).
+  // Read every time the screen opens, as it always was: the saved list shows meanwhile.
+  const answer = useQuery({ ...notificationsQuery(appId, nnId, token), enabled: ready, refetchOnMount: 'always' });
+  const notifications: any[] = Array.isArray(answer.data) ? answer.data : [];
+  const offline = !online || answer.isPaused || (answer.isError && isNoConnectionError(answer.error));
+  const loading = answer.isPending && ready && !offline;
   const [refreshing, setRefreshing] = useState(false);
 
+  // Asking for the list marks every notification read on the server. Once a list
+  // asked for here has come back, the bell says so at once, without asking again.
+  const queryClient = useQueryClient();
+  const openedAt = useRef(Date.now());
   useEffect(() => {
-    if (token && user?.native_notify_indie_id) fetchNotifications();
-  }, [token, user?.native_notify_indie_id]);
+    if (nnId && answer.isSuccess && answer.dataUpdatedAt >= openedAt.current) {
+      queryClient.setQueryData(savedKeys.unread(nnId), 0);
+    }
+  }, [answer.isSuccess, answer.dataUpdatedAt, nnId, queryClient]);
 
   /** Opens the post or the group a row is about. Where a row leads is decided in lib/notifications.ts. */
   const openNotificationTarget = (item: any) => {
@@ -77,23 +93,20 @@ export default function NotificationsScreen() {
 
   const fetchNotifications = async () => {
     try {
-      setLoading(true);
-      const appId = await AsyncStorage.getItem('appId');
-      const nnId = user?.native_notify_indie_id;
-      if (!appId || !nnId) { setLoading(false); return; }
-      const res = await axios.get(`${API_URL}/notifications?appId=${appId}&nnSubId=${nnId}&take=20&skip=0`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      setNotifications(Array.isArray(res.data) ? res.data : []);
-    } catch (e) { console.error(e); }
-    finally { setLoading(false); setRefreshing(false); }
+      if (ready) await answer.refetch();
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   return (
     <View style={shapes.page}>
       <StackHeader title="Notifications" onBack={() => router.back()} />
+      {offline && notifications.length > 0 ? <OfflineNotice /> : null}
       {loading && !refreshing ? (
         <Loading />
+      ) : offline && notifications.length === 0 ? (
+        <OfflineEmpty onTryAgain={() => void fetchNotifications()} />
       ) : (
         <FlatList
           data={notifications}

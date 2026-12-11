@@ -7,7 +7,7 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "test": "TZ=America/Chicago node --no-warnings --test tests/events.test.mjs tests/groups.test.mjs && TZ=Asia/Kolkata node --no-warnings --test tests/events.test.mjs tests/groups.test.mjs && TZ=UTC node --no-warnings --test tests/events.test.mjs tests/groups.test.mjs && node --no-warnings --test tests/reactions.test.mjs tests/notifications.test.mjs tests/accent.test.mjs tests/group-posting.test.mjs tests/group-leader.test.mjs tests/member-types.test.mjs tests/post-video-link.test.mjs tests/images.test.mjs",
+    "test": "TZ=America/Chicago node --no-warnings --test tests/events.test.mjs tests/groups.test.mjs && TZ=Asia/Kolkata node --no-warnings --test tests/events.test.mjs tests/groups.test.mjs && TZ=UTC node --no-warnings --test tests/events.test.mjs tests/groups.test.mjs && node --no-warnings --test tests/reactions.test.mjs tests/notifications.test.mjs tests/accent.test.mjs tests/group-posting.test.mjs tests/group-leader.test.mjs tests/member-types.test.mjs tests/post-video-link.test.mjs tests/images.test.mjs tests/saved-data.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -15,6 +15,7 @@
     "@expo/vector-icons": "^15.0.2",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@react-native-community/datetimepicker": "9.2.1",
+    "@tanstack/react-query": "^5.108.7",
     "axios": "^1.7.7",
     "babel-preset-expo": "~58.0.0",
     "expo": "~58.0.26",
@@ -28,6 +29,7 @@
     "expo-image-manipulator": "~58.0.16",
     "expo-image-picker": "~58.0.10",
     "expo-linking": "~58.0.17",
+    "expo-network": "~58.0.6",
     "expo-notifications": "~58.1.9",
     "expo-router": "~58.0.32",
     "expo-splash-screen": "~58.0.14",

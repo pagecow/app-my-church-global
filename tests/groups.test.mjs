@@ -78,11 +78,14 @@ test('a feed that is ready but has nothing to read is not "loading"', () => {
 test('the posts hook and the group screen use that rule', () => {
   const hook = code('hooks/usePaginatedPosts.ts');
   assert.match(hook, /feedHasNothingToLoad\(\{ enabled, endpoint, token \}\)/);
-  // What the screen sees is never "loading" while there is nothing to load.
-  assert.match(hook, /isPostsLoading:\s*isPostsLoading && !nothingToLoad/);
-  // A refresh with no endpoint ends, instead of spinning forever.
-  const fetchPosts = hook.slice(hook.indexOf('const fetchPosts'), hook.indexOf('// Initial load'));
-  assert.match(fetchPosts, /if \(!url\) \{[\s\S]*?setIsRefreshing\(false\);[\s\S]*?return;/);
+  // What the screen sees is never "loading" while there is nothing to load, nor while
+  // waiting for an internet connection (the screen says "No internet connection" instead).
+  assert.match(hook, /const isPostsLoading = first\.isPending && !nothingToLoad;/);
+  assert.match(hook, /isPostsLoading:\s*isPostsLoading && !offline/);
+  assert.match(hook, /const offline = !nothingToLoad && /);
+  // A refresh with nothing to read ends, instead of spinning forever.
+  const refresh = hook.slice(hook.indexOf('const refreshFirstPage'), hook.indexOf('// Refresh after a long spell'));
+  assert.match(refresh, /if \(!ready\) \{[\s\S]*?setIsRefreshing\(false\);[\s\S]*?return;/);
 
   const screen = code('app/group/[id]/index.tsx');
   assert.match(screen, /enabled:\s*!groupLoading/);

@@ -149,11 +149,13 @@ test("a feed video loads only after Play video is tapped", () => {
 });
 
 test("the Videos tab asks for its list once when it opens", () => {
+  // The first page is one saved list per playlist (lib/server-data.ts `videosQuery`): it is
+  // asked for once, when the tab opens or another playlist is picked, and never by an effect.
   const videos = read("../app/(tabs)/videos.tsx");
+  assert.equal((videos.match(/useQuery\(\{ \.\.\.videosQuery\(appId, token, selectedPlaylistId\), enabled: signedIn \}\)/g) ?? []).length, 1);
+  assert.equal((videos.match(/useQuery\(\{ \.\.\.playlistsQuery\(appId, token\), enabled: signedIn \}\)/g) ?? []).length, 1);
   const effects = [...videos.matchAll(/useEffect\(\(\) => \{([\s\S]*?)\}, \[([^\]]*)\]\);/g)];
-  const listing = effects.filter(([, body]) => body.includes("fetchVideos("));
-  assert.equal(listing.length, 1);
-  assert.equal(listing[0][2], "token, selectedPlaylistId");
+  assert.ok(!effects.some(([, body]) => /videosQuery|fetchVideosPage|refetch\(/.test(body)), "no effect loads the list");
 });
 
 test("photos are made smaller before they are uploaded; the names stay as the server needs", () => {

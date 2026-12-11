@@ -5,6 +5,9 @@ import axios from 'axios';
 import Constants from 'expo-constants';
 import { registerIndieID, unregisterIndieDevice } from 'native-notify';
 import { loadChurchColor, setChurchColor } from '../lib/churchColor';
+import { queryClient, restoreSavedData, startSaving, wipeSavedData } from '../lib/saved-data';
+import { ownerOf, savedKeys } from '../lib/saved-data-rules';
+import { resetBackgroundLoad } from '../lib/background-load';
 
 interface User {
   id: string;
@@ -78,7 +81,14 @@ interface AuthContextType {
   user: User | null;
   appData: AppData | null;
   token: string | null;
+  /**
+   * True only while the phone reads what it saved (the sign-in, the church and the
+   * screens' saved data), under the splash screen. The server is asked about the
+   * member afterwards, while the first screen already shows.
+   */
   isLoading: boolean;
+  /** The signed-in member's church, or null when nobody is signed in. */
+  appId: string | null;
   /**
    * True from the moment someone taps Log out until the next sign-in. The screen
    * that called `logout()` does the one navigation away; the signed-out guards
@@ -178,6 +188,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [appData, setAppData] = useState<AppData | null>(null);
   const [token, setToken] = useState<string | null>(null);
+  const [appId, setAppId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
@@ -188,6 +199,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // When the church was last read from `GET /user` (ms since epoch).
   const lastChurchReadAtRef = useRef(0);
 
+  /**
+   * Ends the session on this phone: Log out, Delete Account, or a sign-in the
+   * server no longer accepts. Everything saved for it goes too, so the next person
+   * to sign in on this phone never sees it.
+   */
   const clearStoredAuth = useCallback(async () => {
     await AsyncStorage.removeItem('accessToken');
     await AsyncStorage.removeItem('userData');
@@ -195,6 +211,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setToken(null);
     setUser(null);
     setAppData(null);
+    setAppId(null);
+    resetBackgroundLoad();
+    await wipeSavedData();
+  }, []);
+
+  /** Shows the church the server sent and saves it, so the next start shows it at once. */
+  const applyChurch = useCallback((app: AppData) => {
+    setAppData(app);
+    setChurchColor(app.theme_color);
+    if (app?.id) queryClient.setQueryData(savedKeys.church(app.id), app);
   }, []);
 
   useEffect(() => { loadStoredData(); }, []);
@@ -236,42 +262,72 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     registerSubscriptions();
   }, [token, user?.native_notify_indie_id, appData?.id]);
 
+  /** The member as the app keeps them, from a `GET /user` answer. */
+  const memberFrom = (fullUser: any): User => ({
+    id: fullUser.id, name: fullUser.name, email: fullUser.email,
+    profile_picture_url: fullUser.profile_picture_url, is_admin: fullUser.is_admin,
+    is_group_leader: fullUser.is_group_leader === true,
+    runs_church: fullUser.runs_church === true,
+    native_notify_indie_id: fullUser.native_notify_indie_id,
+  });
+
+  /**
+   * At launch: the sign-in, the church and the screens' saved data are read from
+   * the phone first, under the splash screen, so the first screen shows them at
+   * once. `GET /user` is asked at the same time and its answer applied when it
+   * comes, while the screens ask for their own lists.
+   */
   const loadStoredData = async () => {
+    let userRequest: Promise<{ ok: true; data: any } | { ok: false; error: any }> | null = null;
+    let requestToken: string | null = null;
     try {
       // First, so the very first screen is already in the colour of the church
       // seen last time, even if the network is slow or down.
       await loadChurchColor();
-      const storedToken = await AsyncStorage.getItem('accessToken');
-      const storedUser = await AsyncStorage.getItem('userData');
+      const [storedToken, storedUser, storedAppId] = await Promise.all([
+        AsyncStorage.getItem('accessToken'),
+        AsyncStorage.getItem('userData'),
+        AsyncStorage.getItem('appId'),
+      ]);
       if (storedToken && storedUser) {
+        const savedUser = JSON.parse(storedUser);
+        requestToken = storedToken;
+        tokenRef.current = storedToken;
         setToken(storedToken);
-        setUser(JSON.parse(storedUser));
-        // Fetch full user data with app relation
-        try {
-          lastChurchReadAtRef.current = Date.now();
-          const res = await fetchCurrentUser(storedToken);
-          const fullUser = res.data;
-          setUser({
-            id: fullUser.id, name: fullUser.name, email: fullUser.email,
-            profile_picture_url: fullUser.profile_picture_url, is_admin: fullUser.is_admin,
-            is_group_leader: fullUser.is_group_leader === true,
-        runs_church: fullUser.runs_church === true,
-            native_notify_indie_id: fullUser.native_notify_indie_id,
-          });
-          if (fullUser.app) {
-            setAppData(fullUser.app);
-            setChurchColor(fullUser.app.theme_color);
-          }
-        } catch (e: any) {
-          if (axios.isAxiosError(e) && e.response?.status === 401) {
-            await clearStoredAuth();
-          } else {
-            console.error('Failed to refresh user:', e);
-          }
+        setUser(savedUser);
+        setAppId(storedAppId);
+        // On its way while the saved data is read.
+        lastChurchReadAtRef.current = Date.now();
+        userRequest = fetchCurrentUser(storedToken).then(
+          (res) => ({ ok: true as const, data: res.data }),
+          (error) => ({ ok: false as const, error })
+        );
+        const owner = ownerOf(savedUser?.id, storedAppId);
+        if (owner && storedAppId) {
+          await restoreSavedData(owner);
+          const savedChurch = queryClient.getQueryData<AppData>(savedKeys.church(storedAppId));
+          if (savedChurch) setAppData(savedChurch);
+          startSaving(owner);
         }
       }
     } catch (error) { console.error('Failed to load auth data:', error); }
     finally { setIsLoading(false); }
+
+    if (!userRequest || !requestToken) return;
+    const answer = await userRequest;
+    // The session ended, or became someone else's, while this was on its way.
+    if (tokenRef.current !== requestToken) return;
+    if (answer.ok) {
+      const fullUser = answer.data;
+      const member = memberFrom(fullUser);
+      setUser(member);
+      AsyncStorage.setItem('userData', JSON.stringify(member)).catch(() => {});
+      if (fullUser.app) applyChurch(fullUser.app);
+    } else if (axios.isAxiosError(answer.error) && answer.error.response?.status === 401) {
+      await clearStoredAuth();
+    } else {
+      console.error('Failed to refresh user:', answer.error);
+    }
   };
 
   const refreshUser = async () => {
@@ -280,19 +336,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       lastChurchReadAtRef.current = Date.now();
       const res = await fetchCurrentUser(token);
       const fullUser = res.data;
-      const u = {
-        id: fullUser.id, name: fullUser.name, email: fullUser.email,
-        profile_picture_url: fullUser.profile_picture_url, is_admin: fullUser.is_admin,
-        is_group_leader: fullUser.is_group_leader === true,
-            runs_church: fullUser.runs_church === true,
-        native_notify_indie_id: fullUser.native_notify_indie_id,
-      };
+      const u = memberFrom(fullUser);
       setUser(u);
       await AsyncStorage.setItem('userData', JSON.stringify(u));
-      if (fullUser.app) {
-        setAppData(fullUser.app);
-        setChurchColor(fullUser.app.theme_color);
-      }
+      if (fullUser.app) applyChurch(fullUser.app);
     } catch (e: any) {
       if (axios.isAxiosError(e) && e.response?.status === 401) {
         await clearStoredAuth();
@@ -315,10 +362,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const res = await fetchCurrentUser(requestToken);
       // The session ended, or became someone else's, while this was in flight.
       if (tokenRef.current !== requestToken) return;
-      if (res.data?.app) {
-        setAppData(res.data.app);
-        setChurchColor(res.data.app.theme_color);
-      }
+      if (res.data?.app) applyChurch(res.data.app);
     } catch (e: any) {
       if (tokenRef.current !== requestToken) return;
       if (axios.isAxiosError(e) && e.response?.status === 401) {
@@ -327,7 +371,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         console.error('Refresh church error:', e);
       }
     }
-  }, [clearStoredAuth]);
+  }, [clearStoredAuth, applyChurch]);
 
   // Pick up a church that was locked, reopened or changed while the app was in
   // the background, without a restart. Only while signed in, and no more than
@@ -342,6 +386,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => subscription.remove();
   }, [token, refreshChurch]);
 
+  /**
+   * A new session: nothing saved before it belongs to it, so it starts empty, and
+   * whatever it loads from now on is saved for this member in this church.
+   */
+  const beginSession = async (accessToken: string, userData: any, churchId: string) => {
+    resetBackgroundLoad();
+    await wipeSavedData();
+    setIsLoggingOut(false);
+    tokenRef.current = accessToken;
+    setToken(accessToken);
+    setUser(userData);
+    setAppId(churchId);
+    const owner = ownerOf(userData?.id, churchId);
+    if (owner) startSaving(owner);
+  };
+
   const login = async (email: string, password: string, appId: string) => {
     try {
       const response = await axios.post(`${API_URL}/login`, { email, password, appId });
@@ -349,14 +409,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await AsyncStorage.setItem('accessToken', accessToken);
       await AsyncStorage.setItem('userData', JSON.stringify(userData));
       await AsyncStorage.setItem('appId', appId);
-      setIsLoggingOut(false);
-      setToken(accessToken);
-      setUser(userData);
+      await beginSession(accessToken, userData, appId);
       // Fetch app data
       try {
         const appRes = await axios.get(`${API_URL}/app/${appId}`);
-        setAppData(appRes.data);
-        setChurchColor(appRes.data?.theme_color);
+        if (appRes.data) applyChurch(appRes.data);
       } catch {}
     } catch (error: any) {
       throw new Error(error.response?.data?.message || 'Login failed');
@@ -370,13 +427,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await AsyncStorage.setItem('accessToken', accessToken);
       await AsyncStorage.setItem('userData', JSON.stringify(userData));
       await AsyncStorage.setItem('appId', data.appId);
-      setIsLoggingOut(false);
-      setToken(accessToken);
-      setUser(userData);
+      await beginSession(accessToken, userData, data.appId);
       try {
         const appRes = await axios.get(`${API_URL}/app/${data.appId}`);
-        setAppData(appRes.data);
-        setChurchColor(appRes.data?.theme_color);
+        if (appRes.data) applyChurch(appRes.data);
       } catch {}
     } catch (error: any) {
       throw new Error(error.response?.data?.message || 'Signup failed');
@@ -446,7 +500,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   return (
     <AuthContext.Provider
       value={{
-        user, appData, token, isLoading, isLoggingOut, features, locked, lockMessage,
+        user, appData, token, appId, isLoading, isLoggingOut, features, locked, lockMessage,
         login, signup, logout, refreshUser, refreshChurch, setUser,
       }}
     >

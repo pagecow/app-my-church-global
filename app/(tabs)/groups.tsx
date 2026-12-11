@@ -10,13 +10,17 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
 import Navbar from '../../components/Navbar';
+import { OfflineEmpty, OfflineNotice } from '../../components/OfflineNotice';
 import { Button, Chip, EmptyState, Loading, Notice, SectionTitle, Tile } from '../../components/ui';
 import { Group, groupsApi, groupsErrorMessage } from '../../lib/groups';
 import { canCreateGroups, joinsAtOnce } from '../../lib/group-permissions';
 import { colors, GUTTER, shapes, text } from '../../lib/theme';
+import { isNoConnectionError, savedKeys } from '../../lib/saved-data-rules';
+import { useOnline } from '../../lib/saved-data';
+import { groupsQuery } from '../../lib/server-data';
 
 interface Section {
   title: string;
@@ -37,13 +41,24 @@ const stateLabel = (group: Group) => {
 };
 
 export default function GroupsScreen() {
-  const { token, user, refreshUser } = useAuth();
+  const { token, user, refreshUser, appId } = useAuth();
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const online = useOnline();
+  const signedIn = Boolean(token && appId);
 
-  const [groups, setGroups] = useState<Group[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Saved on the phone and loaded in the background after Home: the list shows at once
+  // and refreshes quietly (lib/saved-data.ts).
+  const groupsAnswer = useQuery({ ...groupsQuery(appId, token), enabled: signedIn });
+  const groups: Group[] = Array.isArray(groupsAnswer.data) ? groupsAnswer.data : [];
+  const offline =
+    !online || groupsAnswer.isPaused || (groupsAnswer.isError && isNoConnectionError(groupsAnswer.error));
+  const loading = groupsAnswer.isPending && signedIn && !offline;
+  const error =
+    groupsAnswer.isError && !isNoConnectionError(groupsAnswer.error)
+      ? groupsErrorMessage(groupsAnswer.error, 'Could not load groups.')
+      : null;
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [requestingId, setRequestingId] = useState<string | null>(null);
 
   // App admins and Group Leaders create groups (lib/group-permissions.ts).
@@ -64,35 +79,27 @@ export default function GroupsScreen() {
     }, [token, canCreate])
   );
 
+  /** Asks for the groups again (pulled down, Retry, or after asking to join). */
   const load = useCallback(async () => {
-    // Nothing to ask for: stop both spinners, or a pull-to-refresh would spin forever.
-    if (!token) {
-      setLoading(false);
-      setRefreshing(false);
-      return;
-    }
-    const appId = await AsyncStorage.getItem('appId');
-    if (!appId) {
-      setLoading(false);
-      setRefreshing(false);
-      return;
-    }
     try {
-      const rows = await groupsApi.listGroups(token, appId);
-      setGroups(rows);
-      setError(null);
-    } catch (e: any) {
-      setError(groupsErrorMessage(e, 'Could not load groups.'));
+      if (signedIn) await groupsAnswer.refetch();
     } finally {
-      setLoading(false);
       setRefreshing(false);
     }
-  }, [token]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedIn, groupsAnswer.refetch]);
 
+  // Coming back to this tab reads the groups again, as it always has: joining, leaving
+  // or making a group happens on other screens. The saved list shows meanwhile, and a
+  // read already on its way is not asked twice.
   useFocusEffect(
     useCallback(() => {
-      load();
-    }, [load])
+      if (!signedIn) return;
+      void queryClient.refetchQueries(
+        { queryKey: savedKeys.groups(appId ?? ''), exact: true },
+        { cancelRefetch: false }
+      );
+    }, [queryClient, signedIn, appId])
   );
 
   if (loading && !refreshing) {
@@ -114,8 +121,8 @@ export default function GroupsScreen() {
       // A public group lets the person in at once ("approved"); a private one waits for an
       // owner or admin ("pending"). Show what the server said, not "Requested" for both.
       const joined = answer.status === 'approved';
-      setGroups((prev) =>
-        prev.map((g) => {
+      queryClient.setQueryData<Group[]>(savedKeys.groups(appId ?? ''), (prev) =>
+        (prev ?? []).map((g) => {
           if (g.id !== group.id) return g;
           if (!joined) return { ...g, has_pending_request: true, membership_state: 'pending' };
           return {
@@ -196,6 +203,7 @@ export default function GroupsScreen() {
         onAdd={canCreate ? () => router.push('/group/create') : undefined}
         addLabel="Create group"
       />
+      {offline && groups.length > 0 ? <OfflineNotice /> : null}
       {error ? (
         <Notice message={error} actionLabel="Retry" onAction={load} style={styles.notice} />
       ) : null}
@@ -212,7 +220,9 @@ export default function GroupsScreen() {
           />
         }
       >
-        {sections.length === 0 ? (
+        {sections.length === 0 && offline ? (
+          <OfflineEmpty onTryAgain={() => void load()} />
+        ) : sections.length === 0 ? (
           <EmptyState
             icon="people-outline"
             title={error ? 'Groups could not be loaded.' : 'No groups yet.'}

@@ -5,12 +5,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import { useFocusEffect, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
-import axios from 'axios';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Avatar, CircleButton, IconName, Tile } from './ui';
 import { canManageMemberTypes } from '../lib/member-types';
 import { colors, GUTTER, shapes, TAP, text } from '../lib/theme';
+import { savedKeys } from '../lib/saved-data-rules';
+import { unreadQuery } from '../lib/server-data';
 
-const API_URL = 'https://appmychurch.com/api/v1';
 const MEMBER_TYPE_CHECK_INTERVAL_MS = 30_000;
 
 /**
@@ -32,7 +33,7 @@ export default function Navbar({
   const { user, appData, token, logout, refreshUser } = useAuth();
   const [drawerVisible, setDrawerVisible] = useState(false);
   const [copied, setCopied] = useState('');
-  const [unreadCount, setUnreadCount] = useState(0);
+  const queryClient = useQueryClient();
   const router = useRouter();
   const insets = useSafeAreaInsets();
 
@@ -59,29 +60,22 @@ export default function Navbar({
   /**
    * The badge is fed by our own backend, not by a push receipt. A failed or
    * missing endpoint just leaves the bell unbadged - it never blocks the header.
+   * The count is saved with the rest (lib/saved-data.ts), so the bell shows it at
+   * once, and every tab's header shares it.
    */
-  const refreshUnread = useCallback(async () => {
-    if (!token || !nnSubId) {
-      setUnreadCount(0);
-      return;
-    }
-    try {
-      const res = await axios.get(
-        `${API_URL}/notifications/unread-count?nnSubId=${encodeURIComponent(nnSubId)}`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      const count =
-        typeof res.data === 'number' ? res.data : Number(res.data?.count ?? res.data?.unread ?? 0);
-      setUnreadCount(Number.isFinite(count) && count > 0 ? count : 0);
-    } catch {
-      setUnreadCount(0);
-    }
-  }, [token, nnSubId]);
+  const unread = useQuery({ ...unreadQuery(nnSubId, token), enabled: Boolean(token && nnSubId) });
+  const unreadCount = token && nnSubId && !unread.isError && typeof unread.data === 'number' ? unread.data : 0;
 
+  // Coming to a tab reads the count again, as it always has. A read already on its way
+  // is not asked twice.
   useFocusEffect(
     useCallback(() => {
-      refreshUnread();
-    }, [refreshUnread])
+      if (!token || !nnSubId) return;
+      void queryClient.refetchQueries(
+        { queryKey: savedKeys.unread(nnSubId), exact: true },
+        { cancelRefetch: false }
+      );
+    }, [queryClient, token, nnSubId])
   );
 
   const handleLogout = async () => {

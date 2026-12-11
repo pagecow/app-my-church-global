@@ -67,8 +67,11 @@ test('someone just made a Group Leader gets the button without restarting the ap
   assert.match(tab, /void refreshUser\(\);/);
   for (const app of ['context/AuthContext.tsx']) {
     const context = code(app);
-    // Read at app start and on every refresh, and kept with the rest of the sign-in.
-    assert.equal(context.match(/is_group_leader: fullUser\.is_group_leader === true,/g)?.length, 2);
+    // Read at app start and on every refresh, and kept with the rest of the sign-in: both go
+    // through the one place that turns the server's answer into the member the app keeps.
+    const memberFrom = context.slice(context.indexOf('const memberFrom'), context.indexOf('const loadStoredData'));
+    assert.match(memberFrom, /is_group_leader: fullUser\.is_group_leader === true,/);
+    assert.equal(context.match(/memberFrom\(fullUser\)/g)?.length, 2, 'at app start and in refreshUser');
   }
 });
 

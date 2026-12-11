@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ActivityIndicator,
   Alert,
@@ -11,9 +12,9 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAuth } from '../../../context/AuthContext';
 import { PostCard } from '../../../components/PostCard';
+import { OfflineEmpty, OfflineNotice } from '../../../components/OfflineNotice';
 import {
   Avatar,
   Button,
@@ -25,7 +26,10 @@ import {
   Tile,
 } from '../../../components/ui';
 import { usePaginatedPosts } from '../../../hooks/usePaginatedPosts';
-import { API_URL, Group, groupsApi, groupsErrorMessage } from '../../../lib/groups';
+import { API_URL, groupsApi, groupsErrorMessage } from '../../../lib/groups';
+import { isAccessLost, isNoConnectionError, savedKeys } from '../../../lib/saved-data-rules';
+import { useOnline } from '../../../lib/saved-data';
+import { groupQuery } from '../../../lib/server-data';
 import { useAccent } from '../../../lib/churchColor';
 import { groupFeedEndpoint } from '../../../lib/group-feed';
 import {
@@ -42,21 +46,40 @@ const REFRESH_KEY = 'needsGroupsRefresh';
 
 export default function GroupDetailScreen() {
   const accent = useAccent();
-  const { token, user } = useAuth();
+  const { token, user, appId } = useAuth();
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const online = useOnline();
   const params = useLocalSearchParams<{ id?: string; inviteId?: string }>();
   const groupId = typeof params.id === 'string' ? params.id : '';
   const inviteId = typeof params.inviteId === 'string' ? params.inviteId : '';
 
-  const [group, setGroup] = useState<Group | null>(null);
-  const [appId, setAppId] = useState<string | null>(null);
-  const [groupLoading, setGroupLoading] = useState(true);
-  const [accessError, setAccessError] = useState<string | null>(null);
   const [acceptingInvite, setAcceptingInvite] = useState(false);
   const [joining, setJoining] = useState(false);
   const acceptedInviteRef = useRef<string>('');
-  // Counts the loads, so an answer that arrives after a newer load began is thrown away.
-  const latestLoad = useRef(0);
+
+  // The group is saved on the phone (lib/saved-data.ts), and loaded in the background
+  // for the person's own groups: it shows at once and refreshes quietly.
+  const groupAnswer = useQuery({ ...groupQuery(groupId, token), enabled: Boolean(token && groupId) });
+  const groupError = groupAnswer.error;
+  // No internet: what shows is the saved group, or nothing yet.
+  const offline =
+    !online || groupAnswer.isPaused || (groupAnswer.isError && isNoConnectionError(groupError));
+  // The server said no (removed from the group, or it is gone): the saved copy is not shown.
+  const accessError =
+    groupAnswer.isError && !isNoConnectionError(groupError) && (isAccessLost(groupError) || !groupAnswer.data)
+      ? groupsErrorMessage(groupError, 'Could not load this group.')
+      : !token || !groupId
+        ? 'This group is unavailable.'
+        : null;
+  const group = accessError ? null : groupAnswer.data ?? null;
+  const groupLoading = Boolean(token && groupId) && groupAnswer.isPending && !offline;
+
+  const loadGroup = useCallback(async () => {
+    if (!token || !groupId) return;
+    await groupAnswer.refetch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, groupId, groupAnswer.refetch]);
 
   const isMember = group?.membership_state === 'active';
   // Every member may post in their groups, even when the church keeps "All app users can
@@ -67,31 +90,6 @@ export default function GroupDetailScreen() {
   const notice = groupNotice(group, user);
   // The group's owner and group admins, and an App admin in any group, joined or not.
   const canManage = canManageGroup(group, user);
-
-  useEffect(() => {
-    AsyncStorage.getItem('appId').then(setAppId);
-  }, []);
-
-  const loadGroup = useCallback(async () => {
-    if (!token || !groupId) {
-      // Nothing to ask for: stop the spinner instead of waiting for an answer that never comes.
-      setGroupLoading(false);
-      return;
-    }
-    const thisLoad = ++latestLoad.current;
-    try {
-      const data = await groupsApi.getGroup(token, groupId);
-      if (thisLoad !== latestLoad.current) return;
-      setGroup(data);
-      setAccessError(null);
-    } catch (e: any) {
-      if (thisLoad !== latestLoad.current) return;
-      setGroup(null);
-      setAccessError(groupsErrorMessage(e, 'Could not load this group.'));
-    } finally {
-      if (thisLoad === latestLoad.current) setGroupLoading(false);
-    }
-  }, [token, groupId]);
 
   // Landing here from an invite notification IS the accept. Runs once per invite
   // id so a focus change cannot fire a second accept.
@@ -109,10 +107,14 @@ export default function GroupDetailScreen() {
       .finally(() => setAcceptingInvite(false));
   }, [inviteId, token, groupId, loadGroup]);
 
+  // Coming back to the group (after its settings, say) reads it again, as it always has:
+  // the saved copy shows meanwhile. A read already on its way is not asked twice.
   useFocusEffect(
     useCallback(() => {
-      loadGroup();
-    }, [loadGroup])
+      if (token && groupId) {
+        void queryClient.refetchQueries({ queryKey: savedKeys.group(groupId), exact: true }, { cancelRefetch: false });
+      }
+    }, [queryClient, token, groupId])
   );
 
   // Only members may read the feed. A non-member gets no request at all rather
@@ -130,8 +132,11 @@ export default function GroupDetailScreen() {
     onEndReached,
     markScrollable,
     consumeRefreshFlag,
+    offline: feedOffline,
+    reload: reloadFeed,
   } = usePaginatedPosts({
     endpoint: feedEndpoint,
+    cacheKey: groupId ? savedKeys.groupFeed(groupId) : null,
     token,
     refreshKey: REFRESH_KEY,
     // Ready once the group has been read: until then nobody knows whether there is a feed.
@@ -146,6 +151,16 @@ export default function GroupDetailScreen() {
 
   if (groupLoading) {
     return <Loading />;
+  }
+
+  // No internet and this group was never loaded on this phone.
+  if (!group && offline && !accessError) {
+    return (
+      <View style={shapes.page}>
+        <StackHeader title="Group" onBack={() => router.back()} />
+        <OfflineEmpty onTryAgain={() => void loadGroup()} />
+      </View>
+    );
   }
 
   if (accessError || !group) {
@@ -187,6 +202,9 @@ export default function GroupDetailScreen() {
         onPress: async () => {
           try {
             await groupsApi.leaveGroup(token, group.id);
+            // Its posts are no longer theirs to see, so the saved copies go.
+            queryClient.removeQueries({ queryKey: savedKeys.groupFeed(group.id), exact: true });
+            queryClient.removeQueries({ queryKey: savedKeys.group(group.id), exact: true });
             // The Groups list reads itself again when it comes back into view.
             router.back();
           } catch (e: any) {
@@ -297,6 +315,7 @@ export default function GroupDetailScreen() {
   return (
     <View style={shapes.page}>
       <StackHeader title={group.name} onBack={() => router.back()} />
+      {offline || (isMember && feedOffline) ? <OfflineNotice /> : null}
 
       <FlatList
         data={posts}
@@ -335,9 +354,12 @@ export default function GroupDetailScreen() {
           ) : undefined
         }
         ListEmptyComponent={
-          isMember ? (
+          !isMember ? undefined : feedOffline ? (
+            // No internet and no saved posts for this group: say so, not "No posts yet".
+            <OfflineEmpty onTryAgain={reloadFeed} />
+          ) : (
             <EmptyState icon="chatbubbles-outline" title="No posts in this group yet." />
-          ) : undefined
+          )
         }
       />
     </View>

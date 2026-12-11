@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -10,12 +10,15 @@ import {
 } from 'react-native';
 import { useAuth } from '../../context/AuthContext';
 import { useFocusEffect, useRouter } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useQueryClient } from '@tanstack/react-query';
 import { PostCard } from '../../components/PostCard';
 import Navbar from '../../components/Navbar';
+import { OfflineEmpty, OfflineNotice } from '../../components/OfflineNotice';
 import { Avatar, Button, EmptyState, Loading } from '../../components/ui';
-import { API_URL } from '../../lib/groups';
 import { usePaginatedPosts } from '../../hooks/usePaginatedPosts';
+import { loadInBackground } from '../../lib/background-load';
+import { savedKeys } from '../../lib/saved-data-rules';
+import { homeFeedEndpoint } from '../../lib/server-data';
 import { useAccent } from '../../lib/churchColor';
 import { CARD_GAP, colors, GUTTER, radius, shapes, text } from '../../lib/theme';
 
@@ -23,19 +26,9 @@ const REFRESH_KEY = 'needsHomeRefresh';
 
 export default function HomeScreen() {
   const accent = useAccent();
-  const { user, token, appData, isLoading: authLoading } = useAuth();
+  const { user, token, appData, appId, features, isLoading: authLoading } = useAuth();
   const router = useRouter();
-
-  const [appId, setAppId] = useState<string | null>(null);
-  const [appIdLoaded, setAppIdLoaded] = useState(false);
-
-  useEffect(() => {
-    AsyncStorage.getItem('appId')
-      .then((value) => {
-        setAppId(value);
-      })
-      .finally(() => setAppIdLoaded(true));
-  }, []);
+  const queryClient = useQueryClient();
 
   // The tab layout above this screen already sends a signed-out person to the
   // login or search screen. This screen used to do the same, which made two
@@ -43,8 +36,8 @@ export default function HomeScreen() {
 
   // The home feed is church-wide: it never carries a groupId, and the backend
   // filters on posts.group_id IS NULL. Group posts live at /groups/:id/posts.
-  const endpoint =
-    token && appId ? `${API_URL}/posts?appId=${encodeURIComponent(appId)}` : null;
+  // Its first page is saved on the phone: it shows at once and refreshes quietly.
+  const endpoint = token && appId ? homeFeedEndpoint(appId) : null;
 
   const {
     posts,
@@ -56,12 +49,31 @@ export default function HomeScreen() {
     onEndReached,
     markScrollable,
     consumeRefreshFlag,
+    isUpdating,
+    loadedAt,
+    offline,
+    reload,
   } = usePaginatedPosts({
     endpoint,
+    cacheKey: appId ? savedKeys.homeFeed(appId) : null,
     token,
     refreshKey: REFRESH_KEY,
-    enabled: !authLoading && appIdLoaded,
+    enabled: !authLoading,
   });
+
+  // Once Home is showing and up to date, the other tabs and the comments of these
+  // posts load in the background, one request at a time (lib/background-load.ts).
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+  useEffect(() => {
+    if (authLoading || !token || !appId || !loadedAt || isUpdating || offline) return;
+    const session = token;
+    void loadInBackground(
+      queryClient,
+      { token, appId, features },
+      () => tokenRef.current === session
+    );
+  }, [authLoading, token, appId, loadedAt, isUpdating, offline, features, queryClient]);
 
   useFocusEffect(
     useCallback(() => {
@@ -73,7 +85,7 @@ export default function HomeScreen() {
     router.push('/share');
   };
 
-  if (authLoading || !appIdLoaded) {
+  if (authLoading) {
     return <Loading />;
   }
 
@@ -123,9 +135,20 @@ export default function HomeScreen() {
     </>
   );
 
+  // No internet and nothing saved yet: say so, instead of "No posts yet".
+  if (offline && posts.length === 0) {
+    return (
+      <View style={shapes.page}>
+        <Navbar />
+        <OfflineEmpty onTryAgain={reload} />
+      </View>
+    );
+  }
+
   return (
     <View style={shapes.page}>
       <Navbar />
+      {offline ? <OfflineNotice /> : null}
       <FlatList
         data={posts}
         renderItem={({ item }) => (

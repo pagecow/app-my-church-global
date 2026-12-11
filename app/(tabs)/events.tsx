@@ -10,15 +10,19 @@ import {
   View,
 } from 'react-native';
 import axios from 'axios';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Navbar from '../../components/Navbar';
+import { OfflineEmpty, OfflineNotice } from '../../components/OfflineNotice';
 import EventDetailSheet from '../../components/EventDetailSheet';
 import EventFormSheet from '../../components/EventFormSheet';
 import { Chip, EmptyState, Loading, SectionTitle, SegmentedControl } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { themedStyles, useAccent } from '../../lib/churchColor';
 import { colors, GUTTER, shapes, TAP, text } from '../../lib/theme';
+import { isNoConnectionError, savedKeys } from '../../lib/saved-data-rules';
+import { useOnline } from '../../lib/saved-data';
+import { eventsQuery } from '../../lib/server-data';
 import {
   buildMonth,
   buildUpcoming,
@@ -49,11 +53,21 @@ type ViewMode = 'upcoming' | 'calendar';
 export default function EventsScreen() {
   const accent = useAccent();
   const styles = useStyles();
-  const { token, user } = useAuth();
+  const { token, user, appId } = useAuth();
   const isAdmin = Boolean(user?.is_admin);
+  const queryClient = useQueryClient();
+  const online = useOnline();
 
-  const [events, setEvents] = useState<EventItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Saved on the phone and loaded in the background after Home: the list shows at once
+  // and refreshes quietly (lib/saved-data.ts).
+  const eventsAnswer = useQuery({ ...eventsQuery(appId, token), enabled: Boolean(token && appId) });
+  const events: EventItem[] = useMemo(
+    () => (Array.isArray(eventsAnswer.data) ? (eventsAnswer.data as EventItem[]) : []),
+    [eventsAnswer.data]
+  );
+  const offline =
+    !online || eventsAnswer.isPaused || (eventsAnswer.isError && isNoConnectionError(eventsAnswer.error));
+  const loading = eventsAnswer.isPending && Boolean(token && appId) && !offline;
   const [refreshing, setRefreshing] = useState(false);
   const [view, setView] = useState<ViewMode>('upcoming');
   const [rsvpLoadingByEvent, setRsvpLoadingByEvent] = useState<Record<string, boolean>>({});
@@ -71,34 +85,20 @@ export default function EventsScreen() {
     day: null,
   });
 
+  /** Asks for the events again (after a change here, or pulled down). */
   const fetchEvents = useCallback(async () => {
     try {
-      const appId = await AsyncStorage.getItem('appId');
-      if (!appId || !token) {
-        setEvents([]);
-        return;
-      }
-      // The server lists events newest-made first and knows nothing of
-      // "upcoming", so the app asks for all of them and sorts by date itself.
-      const res = await axios.get(`${API_URL}/events?appId=${appId}&page=1&limit=100`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      setEvents(Array.isArray(res.data) ? res.data : []);
-      setToday(startOfDay(new Date()));
-    } catch (error) {
-      console.error('Fetch events error:', error);
+      await eventsAnswer.refetch();
     } finally {
-      setLoading(false);
       setRefreshing(false);
     }
-  }, [token]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eventsAnswer.refetch]);
 
+  // "Today" is read again whenever a new list comes, as it was with every load.
   useEffect(() => {
-    if (token) {
-      setLoading(true);
-      fetchEvents();
-    }
-  }, [token, fetchEvents]);
+    if (eventsAnswer.dataUpdatedAt) setToday(startOfDay(new Date()));
+  }, [eventsAnswer.dataUpdatedAt]);
 
   const deleteEvent = async (eventId: string) => {
     if (!token) return;
@@ -148,8 +148,9 @@ export default function EventsScreen() {
       const updatedRsvp: EventRsvp | undefined = res.data?.rsvp;
       if (!updatedRsvp) return;
 
-      setEvents((prev) =>
-        prev.map((event) => {
+      // The saved list changes too, so the RSVP shows on the next opening.
+      queryClient.setQueryData<EventItem[]>(savedKeys.events(appId ?? ''), (prev) =>
+        (prev ?? []).map((event) => {
           if (event.id !== eventId) return event;
           const current = [...(event.rsvps || [])];
           const idx = current.findIndex((item) => item.church_userId === user.id);
@@ -239,8 +240,12 @@ export default function EventsScreen() {
         ]}
       />
 
+      {offline && !loading && events.length > 0 ? <OfflineNotice /> : null}
+
       {loading && !refreshing ? (
         <Loading />
+      ) : offline && events.length === 0 ? (
+        <OfflineEmpty onTryAgain={() => void fetchEvents()} />
       ) : (
         <ScrollView
           contentContainerStyle={styles.content}

@@ -5,13 +5,17 @@ import { VideoView, useVideoPlayer } from 'expo-video';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import axios from 'axios';
+import { useQueryClient } from '@tanstack/react-query';
 import { Avatar, Button, CircleButton } from './ui';
+import { OfflineNotice } from './OfflineNotice';
 import { RemoteImage } from './RemoteImage';
 import { themedStyles, useAccent } from '../lib/churchColor';
 import { fullScreenPictureWidth, widePictureWidth } from '../lib/images';
 import { CARD_GAP, colors, GUTTER, radius, TAP } from '../lib/theme';
 import { ReactionBook, setReactionInThread, toggleReaction } from '../lib/reactions';
 import { videoLinkOfPost } from '../lib/post-video-link';
+import { isNoConnectionError, savedKeys, withoutPost } from '../lib/saved-data-rules';
+import { commentsQuery, hostOf, linkPreviewQuery, type LinkPreviewData } from '../lib/server-data';
 
 // The app's own praying-hands artwork, already trimmed, sized and coloured
 // (made from assets/prayingHand*.png). They are NOT recoloured with `tintColor`:
@@ -39,7 +43,6 @@ const clampAspectRatio = (ratio: number) => Math.min(Math.max(ratio, 0.8), 2.2);
 /** Pixels to ask for: a post's photo (1080 on a phone), and the same photo full screen. */
 const POST_PHOTO_PIXELS = widePictureWidth(MEDIA_WIDTH);
 const FULL_SCREEN_PHOTO_PIXELS = fullScreenPictureWidth(SCREEN_WIDTH);
-const LINK_PREVIEW_API = 'https://api.microlink.io';
 
 type CommentReaction = 'like' | 'heart' | 'pray';
 /** Where the API keeps each reaction on a comment or a reply. */
@@ -89,45 +92,18 @@ const extractFirstUrl = (text: string) => {
   return /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
 };
 
-interface LinkPreviewData {
-  title: string;
-  description: string;
-  siteName: string;
-}
+// Link previews are kept with the rest of the saved data (lib/server-data.ts
+// `linkPreviewQuery`): Microlink allows only so many a day, so one is asked for
+// once a week, not on every start of the app.
+const getHostFromUrl = hostOf;
 
-const linkPreviewCache = new Map<string, LinkPreviewData | null>();
-
-const getHostFromUrl = (url: string) => {
-  try {
-    return new URL(url).hostname.replace(/^www\./i, '');
-  } catch {
-    return url;
-  }
-};
-
-const fetchLinkPreviewMetadata = async (url: string): Promise<LinkPreviewData | null> => {
-  if (linkPreviewCache.has(url)) return linkPreviewCache.get(url) ?? null;
-
-  try {
-    const endpoint = `${LINK_PREVIEW_API}?url=${encodeURIComponent(url)}&meta=true&screenshot=false&audio=false&video=false`;
-    const response = await axios.get(endpoint, { timeout: 9000 });
-    const payload = response.data?.data;
-
-    const preview: LinkPreviewData | null = payload
-      ? {
-          title: payload.title || getHostFromUrl(url),
-          description: payload.description || '',
-          siteName: payload.publisher || getHostFromUrl(url),
-        }
-      : null;
-
-    linkPreviewCache.set(url, preview);
-    return preview;
-  } catch {
-    linkPreviewCache.set(url, null);
-    return null;
-  }
-};
+/** How many replies a post's comments hold, from what the feed sends for each comment. */
+const countReplies = (postComments: any[]) =>
+  postComments.reduce((sum: number, item: any) => {
+    if (typeof item?._count?.replies === 'number') return sum + item._count.replies;
+    if (Array.isArray(item?.replies)) return sum + item.replies.length;
+    return item?.parentId ? sum + 1 : sum;
+  }, 0);
 
 /**
  * A video in a post. Nothing downloads until the member asks: the box shows a
@@ -167,12 +143,9 @@ export const PostCard: React.FC<PostCardProps> = ({
 }) => {
   const accent = useAccent();
   const styles = useStyles();
+  const queryClient = useQueryClient();
   const initialPostComments = Array.isArray(post.comment) ? post.comment : [];
-  const initialReplyCount = initialPostComments.reduce((sum: number, item: any) => {
-    if (typeof item?._count?.replies === 'number') return sum + item._count.replies;
-    if (Array.isArray(item?.replies)) return sum + item.replies.length;
-    return item?.parentId ? sum + 1 : sum;
-  }, 0);
+  const initialReplyCount = countReplies(initialPostComments);
   const [liked, setLiked] = useState(post.likes?.some((l: any) => l.church_userId === userId) || false);
   const [hearted, setHearted] = useState(post.post_heart?.some((h: any) => h.church_userId === userId) || false);
   const [prayed, setPrayed] = useState(post.post_praying?.some((p: any) => p.church_userId === userId) || false);
@@ -207,12 +180,20 @@ export const PostCard: React.FC<PostCardProps> = ({
   const [viewerIndex, setViewerIndex] = useState(0);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [isSubmittingComment, setIsSubmittingComment] = useState(false);
-  const [linkPreview, setLinkPreview] = useState<LinkPreviewData | null>(null);
+  /** No internet while the comments opened: what shows is what was saved, or nothing. */
+  const [commentsOffline, setCommentsOffline] = useState(false);
+  const [linkPreview, setLinkPreview] = useState<LinkPreviewData | null>(() => {
+    const url = extractFirstUrl(stripHtml(post.content || ''));
+    return url ? queryClient.getQueryData<LinkPreviewData | null>(savedKeys.linkPreview(url)) ?? null : null;
+  });
   const [linkPreviewLoading, setLinkPreviewLoading] = useState(false);
   const commentsListRef = useRef<FlatList<any>>(null);
   const galleryRef = useRef<FlatList<any>>(null);
   const fullscreenRef = useRef<FlatList<any>>(null);
   const autoOpenedRef = useRef(false);
+  // The comments on screen came from the server or the saved copy (not the empty list
+  // the card starts with), so changes to them may be saved.
+  const commentsLoadedRef = useRef(false);
   const insets = useSafeAreaInsets();
 
   const headers = { Authorization: `Bearer ${token}` };
@@ -275,6 +256,44 @@ export const PostCard: React.FC<PostCardProps> = ({
    */
   const reactionBook = useRef<ReactionBook>({});
 
+  /**
+   * What the member changed on this card: its comments (loaded, added or deleted) and
+   * its words (edited). Reactions they tapped are in `reactionBook`.
+   */
+  const touchedRef = useRef({ comments: false, content: false });
+
+  /**
+   * The feed shows the saved copy of a post first and the server's a moment later.
+   * The card takes the newer counts, words and comment numbers when they come, so
+   * yesterday's likes do not stay on screen. Whatever the member changed on the card
+   * keeps what they did from then on: a feed answer sent before their tap could
+   * otherwise undo it.
+   */
+  const shownPostRef = useRef(post);
+  useEffect(() => {
+    if (shownPostRef.current === post) return;
+    shownPostRef.current = post;
+    const tapped = (name: string) => name in reactionBook.current;
+    if (!tapped('post:like')) {
+      setLiked(post.likes?.some((l: any) => l.church_userId === userId) || false);
+      setLikeCount(post.likes?.length || 0);
+    }
+    if (!tapped('post:heart')) {
+      setHearted(post.post_heart?.some((h: any) => h.church_userId === userId) || false);
+      setHeartCount(post.post_heart?.length || 0);
+    }
+    if (!tapped('post:pray')) {
+      setPrayed(post.post_praying?.some((p: any) => p.church_userId === userId) || false);
+      setPrayCount(post.post_praying?.length || 0);
+    }
+    if (!touchedRef.current.comments) {
+      const postComments = Array.isArray(post.comment) ? post.comment : [];
+      setCommentCount(postComments.length);
+      setReplyCount(countReplies(postComments));
+    }
+    if (!touchedRef.current.content && !showEditModal) setPostContent(stripHtml(post.content || ''));
+  }, [post, userId, showEditModal]);
+
   const flipReaction = (key: string, shown: boolean, endpoint: string, show: (on: boolean) => void) =>
     toggleReaction(
       reactionBook.current,
@@ -331,25 +350,54 @@ export const PostCard: React.FC<PostCardProps> = ({
     setShowReplyThread(true);
   };
 
+  /** Shows a list of comments (with their replies) and the counts that go with it. */
+  const applyComments = (rows: any[]) => {
+    commentsLoadedRef.current = true;
+    touchedRef.current.comments = true;
+    setComments(rows);
+    setCommentCount(rows.length);
+    const totalReplies = rows.reduce(
+      (sum: number, row: any) => sum + (Array.isArray(row?.replies) ? row.replies.length : 0),
+      0
+    );
+    setReplyCount(totalReplies);
+  };
+
+  /**
+   * The comments open at once with the saved copy (loaded in the background for the
+   * first Home posts, or saved the last time they were open) and refresh quietly.
+   * Replies come in the same answer, so a reply thread opens at once too.
+   */
   const openComments = async () => {
     setShowReplyThread(false);
     setActiveParentComment(null);
     setReplyText('');
     setShowComments(true);
-    setLoadingComments(true);
+    setCommentsOffline(false);
+    const saved = queryClient.getQueryData<any[]>(savedKeys.comments(post.id));
+    if (Array.isArray(saved)) applyComments(saved);
+    // A post the feed says has no comments shows "No comments yet" at once, not a spinner.
+    const knownEmpty = !Array.isArray(saved) && Array.isArray(post.comment) && post.comment.length === 0;
+    setLoadingComments(!Array.isArray(saved) && !knownEmpty);
     try {
-      const commentsRes = await axios.get(`${API_URL}/posts/${post.id}/comments`, { headers });
-      const rows = Array.isArray(commentsRes.data) ? commentsRes.data : [];
-      setComments(rows);
-      setCommentCount(rows.length);
-      const totalReplies = rows.reduce(
-        (sum: number, row: any) => sum + (Array.isArray(row?.replies) ? row.replies.length : 0),
-        0
-      );
-      setReplyCount(totalReplies);
-    } catch (e) { console.error(e); }
-    finally { setLoadingComments(false); }
+      // One try, as before: with no internet it fails at once and the sheet says so,
+      // instead of a spinner waiting for the connection.
+      const rows = await queryClient.fetchQuery({ ...commentsQuery(String(post.id), token), staleTime: 0, retry: false });
+      applyComments(rows);
+    } catch (e) {
+      if (isNoConnectionError(e)) setCommentsOffline(true);
+      else console.error(e);
+    } finally {
+      setLoadingComments(false);
+    }
   };
+
+  // Comments changed on this phone (a new comment, a reaction, an edit, a deletion):
+  // the saved copy changes with them, so the next opening shows them.
+  useEffect(() => {
+    if (!commentsLoadedRef.current) return;
+    queryClient.setQueryData(savedKeys.comments(post.id), comments);
+  }, [comments, post.id, queryClient]);
 
   useEffect(() => {
     if (initialOpenComments && !autoOpenedRef.current) {
@@ -403,10 +451,12 @@ export const PostCard: React.FC<PostCardProps> = ({
         });
         setReplyText('');
         setReplyingToCommentId(null);
+        touchedRef.current.comments = true;
         setReplyCount((c) => c + 1);
       } else {
         setComments((prev) => [...prev, { ...res.data, replies: [], _count: { replies: 0 } }]);
         setNewComment('');
+        touchedRef.current.comments = true;
         setCommentCount((c) => c + 1);
       }
     } catch (e) { console.error(e); }
@@ -436,6 +486,7 @@ export const PostCard: React.FC<PostCardProps> = ({
         { content: editContent.trim() },
         { headers }
       );
+      touchedRef.current.content = true;
       setPostContent(editContent.trim());
       setShowEditModal(false);
     } catch (error: any) {
@@ -443,10 +494,26 @@ export const PostCard: React.FC<PostCardProps> = ({
     }
   };
 
+  /**
+   * A deleted or reported post leaves the saved feeds too, so it never comes back at the
+   * next launch. Only a feed that holds it changes, and it keeps the time it was loaded,
+   * so it still refreshes when it should; a feed whose last answer was a refusal is left alone.
+   */
+  const forgetPost = () => {
+    for (const feed of queryClient.getQueryCache().findAll({ queryKey: ['feed'] })) {
+      if (feed.state.status !== 'success') continue;
+      const rows = withoutPost(feed.state.data, post.id);
+      if (rows === feed.state.data) continue;
+      queryClient.setQueryData(feed.queryKey, rows, { updatedAt: feed.state.dataUpdatedAt });
+    }
+    queryClient.removeQueries({ queryKey: savedKeys.comments(post.id), exact: true });
+  };
+
   const deletePost = async () => {
     try {
       await axios.delete(`${API_URL}/posts/${post.id}`, { headers });
       setPostDeleted(true);
+      forgetPost();
     } catch (error: any) {
       Alert.alert('Error', error?.response?.data?.message || 'Failed to delete post.');
     }
@@ -456,6 +523,7 @@ export const PostCard: React.FC<PostCardProps> = ({
     try {
       await axios.post(`${API_URL}/posts/${post.id}/report`, {}, { headers });
       setPostDeleted(true);
+      forgetPost();
       Alert.alert('Reported', 'Post was reported and hidden pending admin review.');
     } catch (error: any) {
       Alert.alert('Error', error?.response?.data?.message || 'Failed to report post.');
@@ -523,6 +591,7 @@ export const PostCard: React.FC<PostCardProps> = ({
         });
 
         if (removedTopLevel) {
+          touchedRef.current.comments = true;
           setCommentCount((c) => Math.max(0, c - 1));
           if (removedTopLevelReplies > 0) {
             setReplyCount((c) => Math.max(0, c - removedTopLevelReplies));
@@ -543,6 +612,7 @@ export const PostCard: React.FC<PostCardProps> = ({
         });
 
         if (removedReply) {
+          touchedRef.current.comments = true;
           setReplyCount((c) => Math.max(0, c - 1));
         }
 
@@ -683,11 +753,16 @@ export const PostCard: React.FC<PostCardProps> = ({
       };
     }
 
-    setLinkPreviewLoading(true);
-    fetchLinkPreviewMetadata(sharedUrl)
+    // A preview saved earlier shows at once; only a new link says "Loading preview...".
+    const saved = queryClient.getQueryData<LinkPreviewData | null>(savedKeys.linkPreview(sharedUrl));
+    if (saved !== undefined) setLinkPreview(saved);
+    setLinkPreviewLoading(saved === undefined);
+    queryClient
+      .fetchQuery(linkPreviewQuery(sharedUrl))
       .then((data) => {
         if (!cancelled) setLinkPreview(data);
       })
+      .catch(() => {})
       .finally(() => {
         if (!cancelled) setLinkPreviewLoading(false);
       });
@@ -695,7 +770,7 @@ export const PostCard: React.FC<PostCardProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [sharedUrl]);
+  }, [sharedUrl, queryClient]);
 
   // Every hook is above this line. Returning earlier than the last hook makes
   // React throw the moment a post is deleted or reported.
@@ -1014,6 +1089,9 @@ export const PostCard: React.FC<PostCardProps> = ({
               )}
             </View>
 
+            {/* No internet: the comments shown are the saved ones. */}
+            {commentsOffline && comments.length > 0 ? <OfflineNotice /> : null}
+
             {showReplyThread && activeParentComment ? (
               <FlatList
                 keyboardShouldPersistTaps="always"
@@ -1139,6 +1217,10 @@ export const PostCard: React.FC<PostCardProps> = ({
                 ListEmptyComponent={
                   loadingComments ? (
                     <ActivityIndicator style={styles.commentsLoading} color={accent.azure} />
+                  ) : commentsOffline ? (
+                    <Text style={styles.emptyComments}>
+                      No internet connection. Check that Wi-Fi or mobile data is turned on, then open the comments again.
+                    </Text>
                   ) : (
                     <Text style={styles.emptyComments}>No comments yet. Be the first!</Text>
                   )

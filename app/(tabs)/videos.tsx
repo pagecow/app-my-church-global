@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -18,12 +18,13 @@ import {
   View,
 } from 'react-native';
 import axios from 'axios';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import * as ImagePicker from 'expo-image-picker';
 import Navbar from '../../components/Navbar';
+import { OfflineEmpty, OfflineNotice } from '../../components/OfflineNotice';
 import { RemoteImage } from '../../components/RemoteImage';
 import { Button, EmptyState, GroupLabel, Loading, SheetHeader } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
@@ -31,6 +32,9 @@ import { themedStyles, useAccent } from '../../lib/churchColor';
 import { CARD_GAP, colors, GUTTER, linkText, radius, shapes, TAP, text } from '../../lib/theme';
 import { widePictureWidth } from '../../lib/images';
 import { PHOTO_MAX_EDGE, pictureToUpload } from '../../lib/upload-picture';
+import { isNoConnectionError, mergeFeedPages } from '../../lib/saved-data-rules';
+import { useOnline } from '../../lib/saved-data';
+import { VIDEOS_PAGE_SIZE, fetchVideosPage, playlistsQuery, videosQuery } from '../../lib/server-data';
 
 const DIRECT_MEDIA_REGEX = /\.(mp4|m4v|mov|webm|m3u8|mp3|m4a|aac|wav|ogg)(\?.*)?$/i;
 const isDirectMediaUrl = (url: string) => DIRECT_MEDIA_REGEX.test(url.trim());
@@ -122,7 +126,6 @@ const fetchLinkMetadata = async (rawUrl: string): Promise<LinkMetadata> => {
 
 const API_URL = 'https://appmychurch.com/api/v1';
 const DEFAULT_THUMBNAIL = 'https://appmychurch.com/appuser/content.jpg';
-const PAGE_SIZE = 10;
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 /** Pixels to ask for a video's thumbnail (1080 on a phone). */
 const THUMBNAIL_PIXELS = widePictureWidth(SCREEN_WIDTH);
@@ -190,15 +193,38 @@ function ManagedVideoPlayer({
 export default function VideosScreen() {
   const accent = useAccent();
   const styles = useStyles();
-  const { token, user } = useAuth();
+  const { token, user, appId } = useAuth();
   const insets = useSafeAreaInsets();
-  const [videos, setVideos] = useState<VideoItem[]>([]);
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const queryClient = useQueryClient();
+  const online = useOnline();
+  const signedIn = Boolean(token && appId);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>('');
-  const [loading, setLoading] = useState(true);
+
+  // The playlists and the first page of videos are saved on the phone and loaded in
+  // the background after Home: they show at once and refresh quietly. Further pages
+  // load while scrolling and are not saved.
+  const playlistsAnswer = useQuery({ ...playlistsQuery(appId, token), enabled: signedIn });
+  const playlists: Playlist[] = Array.isArray(playlistsAnswer.data) ? playlistsAnswer.data : [];
+  const firstPage = useQuery({ ...videosQuery(appId, token, selectedPlaylistId), enabled: signedIn });
+  const listName = `${appId}|${selectedPlaylistId}`;
+  const [more, setMore] = useState<{ list: string; page: number; rows: VideoItem[]; hasMore: boolean }>({
+    list: listName,
+    page: 1,
+    rows: [],
+    hasMore: true,
+  });
+  // Pages loaded for another playlist do not belong to this one.
+  const pages = more.list === listName ? more : { list: listName, page: 1, rows: [] as VideoItem[], hasMore: true };
+  const firstRows: VideoItem[] = useMemo(
+    () => (Array.isArray(firstPage.data) ? (firstPage.data as VideoItem[]) : []),
+    [firstPage.data]
+  );
+  const videos = useMemo(() => mergeFeedPages(firstRows, pages.rows), [firstRows, pages.rows]);
+  const page = pages.page;
+  const hasMore = page > 1 ? pages.hasMore : firstRows.length === VIDEOS_PAGE_SIZE;
+  const offline = !online || firstPage.isPaused || (firstPage.isError && isNoConnectionError(firstPage.error));
+  const loading = firstPage.isPending && signedIn && !offline;
   const [refreshing, setRefreshing] = useState(false);
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
 
   const [activeVideo, setActiveVideo] = useState<VideoItem | null>(null);
@@ -216,76 +242,52 @@ export default function VideosScreen() {
   const [thumbnailAsset, setThumbnailAsset] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [showCreatePlaylistPicker, setShowCreatePlaylistPicker] = useState(false);
 
-  const fetchVideos = async (pageNum: number, reset: boolean, playlistId?: string) => {
+  /** Asks for the first page again; a fresh one replaces the pages loaded while scrolling. */
+  const reloadVideos = async () => {
+    const list = listName;
     try {
-      if (reset) setLoading(true);
-      else setIsLoadingMore(true);
-
-      const appId = await AsyncStorage.getItem('appId');
-      if (!appId || !token) {
-        setVideos([]);
-        return;
-      }
-
-      let url = `${API_URL}/videos?appId=${appId}&page=${pageNum}&limit=${PAGE_SIZE}`;
-      if (playlistId) url += `&playlistId=${playlistId}`;
-
-      const res = await axios.get(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      const data = Array.isArray(res.data) ? res.data : [];
-      if (reset) {
-        setVideos(data);
-      } else {
-        setVideos((prev) => {
-          const ids = new Set(prev.map((v) => v.id));
-          return [...prev, ...data.filter((v: VideoItem) => !ids.has(v.id))];
-        });
-      }
-      setPage(pageNum);
-      setHasMore(data.length === PAGE_SIZE);
-    } catch (error) {
-      console.error('Fetch videos error:', error);
+      const result = await firstPage.refetch();
+      if (result.isSuccess) setMore({ list, page: 1, rows: [], hasMore: true });
     } finally {
-      setLoading(false);
-      setIsLoadingMore(false);
       setRefreshing(false);
     }
   };
 
-  const fetchPlaylists = async () => {
-    try {
-      const appId = await AsyncStorage.getItem('appId');
-      if (!appId || !token) return;
+  /** A video was added, changed or deleted: every saved list of videos is out of date. */
+  const reloadAfterChange = () => {
+    void queryClient.invalidateQueries({ queryKey: ['videos', appId ?? ''], refetchType: 'none' });
+    void reloadVideos();
+  };
 
-      const res = await axios.get(`${API_URL}/playlists?appId=${appId}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      setPlaylists(Array.isArray(res.data) ? res.data : []);
+  const loadMoreVideos = async () => {
+    if (!appId || !token) return;
+    const list = listName;
+    const nextPage = page + 1;
+    setIsLoadingMore(true);
+    try {
+      const rows: VideoItem[] = await fetchVideosPage(appId, token, selectedPlaylistId, nextPage);
+      setMore((prev) => ({
+        list,
+        page: nextPage,
+        rows: mergeFeedPages(prev.list === list ? prev.rows : [], rows),
+        hasMore: rows.length === VIDEOS_PAGE_SIZE,
+      }));
     } catch (error) {
-      console.error('Fetch playlists error:', error);
+      console.error('Fetch videos error:', error);
+    } finally {
+      setIsLoadingMore(false);
     }
   };
 
-  useEffect(() => {
-    if (token) fetchPlaylists();
-  }, [token]);
-
-  // One request for the list when the tab opens (it used to ask twice), and again
-  // when the member picks another playlist.
-  useEffect(() => {
-    if (token) fetchVideos(1, true, selectedPlaylistId || undefined);
-  }, [token, selectedPlaylistId]);
-
   const onRefresh = () => {
     setRefreshing(true);
-    fetchVideos(1, true, selectedPlaylistId || undefined);
+    void playlistsAnswer.refetch();
+    void reloadVideos();
   };
 
   const onEndReached = () => {
     if (loading || isLoadingMore || !hasMore) return;
-    fetchVideos(page + 1, false, selectedPlaylistId || undefined);
+    void loadMoreVideos();
   };
 
   const isAudio = (item: VideoItem) => item.mediaType?.startsWith('audio/');
@@ -382,7 +384,7 @@ export default function VideosScreen() {
       return;
     }
 
-    const appId = await AsyncStorage.getItem('appId');
+    // The signed-in member's church (AuthContext).
     if (!appId) {
       Alert.alert('Missing App', 'No church app selected.');
       return;
@@ -417,7 +419,7 @@ export default function VideosScreen() {
 
       setShowCreateModal(false);
       resetCreateForm();
-      fetchVideos(1, true, selectedPlaylistId || undefined);
+      reloadAfterChange();
     } catch (error: any) {
       const message = error?.response?.data?.message || 'Failed to save video.';
       Alert.alert(editingVideoId ? 'Edit Video' : 'Add Video', message);
@@ -454,7 +456,7 @@ export default function VideosScreen() {
       });
       setShowCreateModal(false);
       resetCreateForm();
-      fetchVideos(1, true, selectedPlaylistId || undefined);
+      reloadAfterChange();
     } catch (error: any) {
       const message = error?.response?.data?.message || 'Failed to delete video.';
       Alert.alert('Delete Video', message);
@@ -613,8 +615,12 @@ export default function VideosScreen() {
         </ScrollView>
       )}
 
+      {offline && !loading && videos.length > 0 ? <OfflineNotice /> : null}
+
       {loading && !refreshing ? (
         <Loading />
+      ) : offline && videos.length === 0 ? (
+        <OfflineEmpty onTryAgain={onRefresh} />
       ) : (
         <FlatList
           data={videos}

@@ -78,9 +78,12 @@ test('someone just made an App admin gets the rows without restarting the app', 
   assert.match(navbar, /onPress=\{openMenu\}/);
   assert.match(navbar, /if \(token && !canChooseTypes && Date\.now\(\) - lastTypeCheckAt\.current > MEMBER_TYPE_CHECK_INTERVAL_MS\)/);
   assert.match(navbar, /void refreshUser\(\);/);
-  // Read at app start and on every refresh, and kept with the rest of the sign-in.
+  // Read at app start and on every refresh, and kept with the rest of the sign-in: both go
+  // through the one place that turns the server's answer into the member the app keeps.
   const context = code('context/AuthContext.tsx');
-  assert.equal(context.match(/runs_church: fullUser\.runs_church === true,/g)?.length, 2);
+  const memberFrom = context.slice(context.indexOf('const memberFrom'), context.indexOf('const loadStoredData'));
+  assert.match(memberFrom, /runs_church: fullUser\.runs_church === true,/);
+  assert.equal(context.match(/memberFrom\(fullUser\)/g)?.length, 2, 'at app start and in refreshUser');
 });
 
 // ------------------------------------------------------------- the one button on a row
