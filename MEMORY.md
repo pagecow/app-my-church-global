@@ -532,3 +532,55 @@ T.J., 2026-12-11: the apps "take forever to load". He approved a plan in two app
 - Apple: both 1.5.7 builds were sent for review on 2026-12-11 at 14:11 UTC, after T.J. OKed the wording ("Yes, send it"). State read back: WAITING_FOR_REVIEW, release AFTER_APPROVAL (it goes live by itself once approved). "What's New": `- pictures load faster and use less data` / `- photos post faster` / `- bug fixes`. 1.5.6 was live with nothing in review, so `WHATS_NEW=... node asc-replace-in-review.mjs <apple id> 1.5.7` (in `tmp/store-submit/` of the projects folder; Church App 6736629497, CC Church 6673885598) created version 1.5.7.
 - Store files: `tmp/builds/*-1.5.7.*` of the projects folder, made by `tmp/store-submit/build-all-1.5.7.sh` (about 21 minutes for all four); the 1.5.6 files are in `tmp/builds/superseded/1.5.6-released/`.
 - The git-ignored `ios/` and `android/` folders were made from this code. Delete them to start fresh after a native change.
+
+## 2026-12-11 (afternoon)
+
+## 1.5.8 — speed release 2: screens open at once with what was saved
+
+T.J. approved release 2 of the speed plan on 2026-12-11 ("Yes, start it"): save what was loaded, ask for the member and the posts at the same time, load the other tabs and Home's comments in the background, wipe saved data whenever a session ends or starts, and say "No internet connection. Showing what was saved." instead of a spinner. Built on TanStack Query. Both apps have the same change. The files below are identical in both apps, except `context/AuthContext.tsx`, `app/(tabs)/index.tsx`, `app/_layout.tsx` and `components/Navbar.tsx`, which each app keeps in its own shape (CC Church has one fixed church).
+
+### What changed
+- `@tanstack/react-query` 5.108.7 and `expo-network` ~58.0.6, added with `npx expo install`. `expo-network` is native (a new build is needed); on Android it declares ACCESS_NETWORK_STATE and ACCESS_WIFI_STATE.
+- `lib/saved-data.ts`: the app's one QueryClient (kept 7 days, fresh for 30 s, retries by `shouldRetry`, no refetch on window focus, refetch on reconnect, network mode `offlineFirst`), told online/offline by `expo-network` (unknown counts as online). The saved copy is our own code on top of `dehydrate`/`hydrate`, in one AsyncStorage key, `savedData`: `{version, owner, savedAt, queries}`, owner `<member id>|<church id>`, written at most every 2 s, at most 1,000,000 characters (Android cannot read back an entry over about 2 MB). Not the persist-client package: our wipe waits for a write in progress and the write re-checks the owner, so nothing lands after Log out.
+- `lib/saved-data-rules.ts` (no React Native, all tested): the name of each saved thing; what is saved (loaded things, or their copy when a refresh found no internet; errors are dropped before writing, because they can hold the Authorization header); limits per kind (comments 30, link previews 100, group feeds 10, groups 20, video lists 6, newest first; Home's feed always stays); what goes first when it is too big (comments, group feeds, link previews, videos, notifications); restoring only for the same owner, version 1 and under 7 days; the retry rule; the background steps; `withoutPost`.
+- `lib/server-data.ts`: one loader per thing, shared by the screens and the background loading, so each finds what the other loaded.
+- `lib/background-load.ts`: once Home's own refresh has answered, one request at a time: Events, playlists, Videos, Groups, then up to 5 groups the member is in (the group, then its first posts), then the comments of Home's first posts that have any (up to 10; replies come in the same answer). At most once every 5 minutes per sign-in. Stops before its next step when the session ends or starts (`resetBackgroundLoad` raises a counter) or the phone goes offline.
+- `context/AuthContext.tsx`: at launch the sign-in, the church and the saved data are read under the splash screen; `GET /user` is asked at the same time as the screens ask for their lists, and its answer is applied when it comes (ignored if the session changed meanwhile; a 401 still signs out). The saved data is wiped by `clearStoredAuth` (Log out, Delete Account, a refused sign-in) and at every sign-in (`beginSession`).
+- `app/_layout.tsx`: the QueryClientProvider; the splash screen stays up until the saved data is read, 4 s at most.
+- Screens: Home and the group feeds (`hooks/usePaginatedPosts.ts`: page 1 is the saved one, later pages load as before), Events, Videos, Groups, a group, Notifications, the bell (`components/Navbar.tsx`: one count shared by every header), comments and link previews (`components/PostCard.tsx`).
+- `components/OfflineNotice.tsx`: the line "No internet connection. Showing what was saved." over a saved copy, and a "No internet connection" screen with a "Try again" button when nothing is saved.
+- `tests/saved-data.test.mjs` (21 tests), in `npm test`. Four older source checks were changed to read the new code (groups, images, group leader, member types).
+
+### Decisions (keep them)
+- **Notifications are not loaded ahead.** `GET /notifications` marks the whole inbox read on the server, and the server's unread count answers 0 when it could not check, so "nothing unread" cannot be trusted. The screen shows its saved list at once and still reads the server every time it opens.
+- **Every screen re-reads when it opens or is visited, as before** (the Groups tab, a group, the bell on every tab, Notifications); the saved copy shows meanwhile. "Fresh for 30 s" only stops the background loading and a screen's first opening from asking twice.
+- **A failed load is not retried while the phone says it is offline.** A retry would wait for the connection, and a pull-to-refresh spinner with it. Coming back online refreshes what is on screen by itself.
+- **A post card follows a newer feed** (counts, words, comment numbers) **except what the member changed on that card**: a reaction they tapped, comments loaded, added or deleted, an edit. A feed answer sent before their tap must not undo it.
+- **A deleted or reported post** becomes `{id, removedOnThisPhone: true}` in the saved feeds that hold it (never shown), so it does not come back at the next launch, and page 1 still counts as full so loading more continues. Only feeds that hold it change, and they keep their loaded time.
+- A locked church or a blocked member: the saved copy shows only until the server answers; then the locked screen, a sign-out (401), or hidden posts (403, 404).
+
+### Checked, 2026-12-11
+- Both apps: `npx tsc --noEmit` clean; `npm test` passes (97, plus 37 in each of three time zones).
+- An independent review (a subagent given the code, not my conclusions) found no way for one person's or one church's saved data to reach another, and nothing secret saved. It found five bugs and one smaller issue, all fixed before the store build:
+  1. With the phone offline, a pull to refresh spun until it was back online (the retry waited for the connection). Now no retry while the phone says it is offline.
+  2. The Groups tab, a group and Notifications re-read only when older than 30 s, so a group left, renamed or archived on another screen kept showing. Now they re-read on every visit, as before.
+  3. The notification list was loaded ahead when the unread count said 0, but the server answers 0 when it could not check, and reading the list marks everything read. Now it is never loaded ahead.
+  4. A feed answer sent before a member's tap could undo their reaction, new comment or edit. Now a card keeps what the member changed on it.
+  5. Taking a deleted post out of the saved feeds marked every feed as just loaded (and could revive a refused group feed). Now only feeds that hold it change, and they keep their loaded time.
+  6. A group with no saved posts said "No posts in this group yet." offline. Now it says "No internet connection" with "Try again".
+- This app as a Release build on the iPhone 16 Pro simulator, signed in to the Grace Church demo, with a throwaway request log and offline switch (deleted, never committed):
+  - Relaunch: Home's posts and photo on screen 1.2 s after launch, no spinner.
+  - Requests at launch: `/user`, the bell count and `/posts` within 31 ms of each other. After Home's answer, one at a time: events, playlists, videos, groups, three groups with their posts, then five comment lists; all done within about 4 s.
+  - Events, Videos, Groups, a group with its posts, a post's comments and their replies all opened at once.
+  - Saved data on the phone: 61 KB, with no token, no Authorization header and no error.
+  - Offline the way airplane mode is (the phone says offline): Home, Events, Groups and comments show their saved copy under the line; a pull to refresh tries once and stops within 2 s. Back online, Home, the bell and Events refreshed by themselves and the line went away. Offline while the phone thinks it is online (requests fail): the line shows after the two retries, about 3 s.
+  - Log out: `savedData`, `accessToken` and `userData` gone from the phone's storage, and "Find your church" showed. The simulator's sign-in was put back from a copy afterwards.
+  - The Groups tab and the bell re-read on every visit.
+- Android: a release build of this app on the Pixel 5 emulator (Android 16), not signed in: it starts on "Find your church" with no errors in the log.
+- **Not checked:** CC Church opened on a simulator or emulator (its store builds hold the same files), Android signed in, a real airplane-mode switch on a phone, the locked-church screen with saved data, a member deleting or reporting a post (the Grace Church demo's data is not changed).
+
+### Stores (2026-12-11)
+- Commits: Church App `83d50a2` (code), `3cf2acc` (1.5.8); CC Church `6c489eb` (code), `5752a2b` (1.5.8). versionCode 34 (Church App), 50 (CC Church); iPhone build 1.5.8.
+- Store files: `tmp/builds/*-1.5.8.*` of the projects folder, made by `tmp/store-submit/build-all-1.5.8.sh` (12 minutes for all four). Checked before upload: 1.5.8 and versionCode 34 / 50, the new code in the JavaScript ("Showing what was saved", `savedData`, `removedOnThisPhone`), no trace of the throwaway test switch, ExpoNetwork in both iPhone binaries and in the Android code.
+- Google Play production: 1.5.8 for both, read back as [34] and [50]. Uploaded without asking, as always, with no release notes.
+- Apple: both 1.5.8 builds uploaded ("UPLOAD SUCCEEDED with no errors") and processed (VALID). **Not sent for review yet:** 1.5.7 was still WAITING_FOR_REVIEW on both apps (since 14:11 UTC), so T.J. was asked whether to replace it with 1.5.8 (recommended: replace now) and to OK the "What's New" text.
