@@ -496,9 +496,9 @@ T.J., 2026-12-09: the tabs are Home, Videos, Events, Groups, Give. And when the 
 
 ## 2026-12-11 12:00:00
 
-## Speed, release 1: small pictures, kept on the phone (committed, not released)
+## 1.5.7 — speed release 1: small pictures, kept on the phone
 
-T.J., 2026-12-11: the apps "take forever to load". He approved a plan in two app releases: first small pictures (this one), then saved data and background loading of the other tabs and of comments. No version number was changed and nothing was built for the stores. Both apps have the same change; the files below are identical in both.
+T.J., 2026-12-11: the apps "take forever to load". He approved a plan in two app releases: first small pictures (this one), then saved data and background loading of the other tabs and of comments. It went to the stores as 1.5.7 (see "Stores" below). The same day the website's server was moved next to the database, in Oregon, which made every request about 2 s faster with no app update (CC's Home feed: 2.4 s to 0.3 s). Both apps have the same change; the files below are identical in both.
 
 ### What changed
 - `expo-image` and `expo-image-manipulator` added with `npx expo install` (SDK 58); `expo-image` is in `app.json` plugins. They are native modules: a store build prebuilds every time and picks them up; a local `ios/` folder needs `pod install` (`npx expo run:ios` runs it).
@@ -513,12 +513,22 @@ T.J., 2026-12-11: the apps "take forever to load". He approved a plan in two app
 - A 2.6 MB JPEG feed photo: 219 KB JPEG at w=1080, 147 KB as WebP. First request about 0.9 s, then 0.2 s from Vercel's cache.
 - A 1.2 MB PNG: 242 KB at w=1080. A 295 KB profile picture: 8 KB at w=128.
 - A 2.4 MB HEIC: answered 200 with the same 2.4 MB HEIC, which is why the app skips the resizer for HEIC.
-- The copies come back with `Cache-Control: public, max-age=3600`: Next.js keeps the larger of `images.minimumCacheTTL` (60 s by default) and storage's `max-age=3600`, so Vercel makes a copy again after an hour. A long `minimumCacheTTL` in the website's `next.config.mjs` would mean far fewer resizes.
+- Copies are kept 31 days since website commit `23f21e0` (`images.minimumCacheTTL`; until then Vercel made each one again after storage's one hour). A new copy takes about 0.8 s, a kept one 0.2 s.
 
 ### Depends on the website
-- `next.config.mjs` must keep `storage.googleapis.com` in `images.remotePatterns`, and `RESIZER_WIDTHS` in `lib/images.ts` must match the widths it accepts (Next.js 14's defaults today). A width it does not accept is refused, and the app then loads the full-size original.
+- The website's `next.config.mjs` lets the resizer read only `https://storage.googleapis.com/amc_image_bucket/**` and `.../amc_video_bucket/**` (commit `23f21e0`) and keeps Next.js's default widths. Its `tests/picture-resizer.test.ts` imports this app's `lib/images.ts` and fails if it would refuse `RESIZER_WIDTHS` (128 and up), `RESIZER_QUALITY` or `RESIZER_URL`. A refused picture falls back to the full-size original.
 
 ### Checked, 2026-12-11
 - Both apps: `npm run typecheck` and `npm test` pass (the new file adds 14 tests); the website's `npm test` passes (587, including the test that reads both apps' upload code); the CC Church app bundles for iOS (`npx expo export`).
 - This app as a Release build on the iPhone 16 Pro simulator, signed in to the Grace Church demo: Home photos arrive as 1080-pixel WebP copies (22 to 48 KB in the phone's picture cache) and take their own shape; a photo opens full screen; an event's picture shows; the Videos tab's thumbnails (YouTube pictures for that church) load as they are.
-- **Not checked:** the "Play video" box on a phone (the demo church has no video post), an upload (it would post to a real church), Android, and the fall-back to the original when the resizer refuses.
+- A throwaway screen in a Release build of this app on the iPhone 16 Pro simulator (deleted, never committed): a 3024 x 4032 test photo stored sideways with EXIF orientation 6, as an iPhone camera stores a portrait shot, became a 1200 x 1600 JPEG of 69 KB with a post's limit (300 x 400, 11 KB with the profile picture's), upright. "Play video" showed in words on a black box, and one tap played Apple's public test stream. With the resizer's address deliberately broken for one picture, `RemoteImage` loaded the original instead.
+- Android: a release build on the Pixel 5 emulator (Android 16), not signed in. The app starts, and "Find your church" shows a church's logo (a 500 KB PNG with spaces in its file name; the resizer answers 1 to 3 KB of WebP).
+- The four store files were checked before upload: 1.5.7 in each, "Play video" and the resizer's address in the JavaScript, and on iPhone the ExpoImage, ExpoImageManipulator and SDWebImage WebP frameworks.
+- **Not checked:** a real upload to the server (the simulator is signed in to the Grace Church demo, whose data is not changed; the upload links and file names are as before, only the files are smaller JPEGs), the Home feed and "Play video" on Android signed in.
+
+### Stores (2026-12-11)
+- Commits: Church App `aba60b7` (code), `85cc4e6` (1.5.7); CC Church `6f4fedf` (code), `389a4a1` (1.5.7). versionCode 33 (Church App), 49 (CC Church); iPhone build 1.5.7.
+- Google Play production: 1.5.7 for both, read back as [33] and [49]. Uploaded without asking, as always, with no release notes (`--skip_upload_changelogs`).
+- Apple: both 1.5.7 builds uploaded and VALID, but held: not sent for review until T.J. OKs the "What's New" (proposed: `- pictures load faster and use less data` / `- photos post faster` / `- bug fixes`). 1.5.6 is live on both with nothing in review, so sending makes a new version 1.5.7: `WHATS_NEW=... node asc-replace-in-review.mjs <apple id> 1.5.7` in `tmp/store-submit/` of the projects folder (Church App 6736629497, CC Church 6673885598).
+- Store files: `tmp/builds/*-1.5.7.*` of the projects folder, made by `tmp/store-submit/build-all-1.5.7.sh` (about 21 minutes for all four); the 1.5.6 files are in `tmp/builds/superseded/1.5.6-released/`.
+- The git-ignored `ios/` and `android/` folders were made from this code. Delete them to start fresh after a native change.
