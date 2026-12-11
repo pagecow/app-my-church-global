@@ -51,7 +51,8 @@
           "imageWidth": 200,
           "enableFullScreenImage_legacy": true
         }
-      ]
+      ],
+      "expo-image"
     ],
     "extra": {
       "router": {

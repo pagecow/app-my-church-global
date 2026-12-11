@@ -6,7 +6,9 @@ import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import axios from 'axios';
 import { Avatar, Button, CircleButton } from './ui';
+import { RemoteImage } from './RemoteImage';
 import { themedStyles, useAccent } from '../lib/churchColor';
+import { fullScreenPictureWidth, widePictureWidth } from '../lib/images';
 import { CARD_GAP, colors, GUTTER, radius, TAP } from '../lib/theme';
 import { ReactionBook, setReactionInThread, toggleReaction } from '../lib/reactions';
 import { videoLinkOfPost } from '../lib/post-video-link';
@@ -34,6 +36,9 @@ const SCREEN_WIDTH = Dimensions.get('window').width;
 const MEDIA_WIDTH = SCREEN_WIDTH - GUTTER * 2;
 /** A very tall or very wide photo would make one post fill the screen, so it is letterboxed instead. */
 const clampAspectRatio = (ratio: number) => Math.min(Math.max(ratio, 0.8), 2.2);
+/** Pixels to ask for: a post's photo (1080 on a phone), and the same photo full screen. */
+const POST_PHOTO_PIXELS = widePictureWidth(MEDIA_WIDTH);
+const FULL_SCREEN_PHOTO_PIXELS = fullScreenPictureWidth(SCREEN_WIDTH);
 const LINK_PREVIEW_API = 'https://api.microlink.io';
 
 type CommentReaction = 'like' | 'heart' | 'pray';
@@ -124,15 +129,29 @@ const fetchLinkPreviewMetadata = async (url: string): Promise<LinkPreviewData | 
   }
 };
 
+/**
+ * A video in a post. Nothing downloads until the member asks: the box shows a
+ * "Play video" button, in words, and only that tap creates the player and
+ * starts it. (Every video in the feed used to start loading as soon as its
+ * post was drawn.)
+ */
 function InlinePostVideo({ uri, style }: { uri: string; style: any }) {
+  const styles = useStyles();
+  const [started, setStarted] = useState(false);
+  if (started) return <PlayingPostVideo uri={uri} style={style} />;
+  return (
+    <View style={[style, styles.videoStart]}>
+      <Button label="Play video" icon="play" kind="plain" onPress={() => setStarted(true)} />
+    </View>
+  );
+}
+
+/** The player, made only after "Play video" is tapped. It is let go when the post scrolls away. */
+function PlayingPostVideo({ uri, style }: { uri: string; style: any }) {
   const player = useVideoPlayer(uri, (player) => {
     player.loop = false;
+    player.play();
   });
-
-  useEffect(() => {
-    player.pause();
-    return () => player.pause();
-  }, [player, uri]);
 
   return <VideoView player={player} style={style} contentFit="contain" nativeControls />;
 }
@@ -181,6 +200,8 @@ export const PostCard: React.FC<PostCardProps> = ({
   const [activeParentComment, setActiveParentComment] = useState<any>(null);
   const [loadingReplies, setLoadingReplies] = useState(false);
   const [postImageAspectRatio, setPostImageAspectRatio] = useState(4 / 3);
+  /** Each photo's width / height, learnt as it loads. */
+  const [photoRatios, setPhotoRatios] = useState<Record<string, number>>({});
   const [activeMediaIndex, setActiveMediaIndex] = useState(0);
   const [viewerVisible, setViewerVisible] = useState(false);
   const [viewerIndex, setViewerIndex] = useState(0);
@@ -209,17 +230,18 @@ export const PostCard: React.FC<PostCardProps> = ({
   // Every other post keeps opening its pictures full screen.
   const videoLink = videoLinkOfPost(post);
 
+  // The gallery takes the shape of the photo in view once that photo has loaded
+  // (4:3 until then). The size comes with the photo itself: no second request.
+  const activePhotoRatio = activeImageUrl ? photoRatios[activeImageUrl] : undefined;
   useEffect(() => {
-    if (!activeImageUrl) return;
+    if (activePhotoRatio) setPostImageAspectRatio(activePhotoRatio);
+  }, [activePhotoRatio]);
 
-    Image.getSize(
-      activeImageUrl,
-      (width, height) => {
-        if (width > 0 && height > 0) setPostImageAspectRatio(width / height);
-      },
-      () => setPostImageAspectRatio(4 / 3)
-    );
-  }, [activeImageUrl]);
+  const rememberPhotoRatio = (url: string, width: number, height: number) => {
+    if (!(width > 0 && height > 0)) return;
+    const ratio = width / height;
+    setPhotoRatios((prev) => (prev[url] === ratio ? prev : { ...prev, [url]: ratio }));
+  };
 
   useEffect(() => {
     if (!viewerVisible) return;
@@ -848,6 +870,10 @@ export const PostCard: React.FC<PostCardProps> = ({
             pagingEnabled
             showsHorizontalScrollIndicator={false}
             keyExtractor={(item, index) => `${item.id || item.media_url}-${index}`}
+            // The photo in view and the next one load; the rest wait until swiped to.
+            initialNumToRender={2}
+            maxToRenderPerBatch={2}
+            windowSize={3}
             onMomentumScrollEnd={(event) => {
               const index = Math.round(event.nativeEvent.contentOffset.x / MEDIA_WIDTH);
               setActiveMediaIndex(index);
@@ -873,10 +899,12 @@ export const PostCard: React.FC<PostCardProps> = ({
                   accessibilityRole={videoLink ? 'link' : 'button'}
                   accessibilityLabel={videoLink ? 'Open video' : 'View photo'}
                 >
-                  <Image
-                    source={{ uri: item.media_url }}
+                  <RemoteImage
+                    uri={item.media_url}
+                    width={POST_PHOTO_PIXELS}
                     style={[styles.postImage, { aspectRatio: clampAspectRatio(postImageAspectRatio) }]}
-                    resizeMode="contain"
+                    contentFit="contain"
+                    onLoad={(event) => rememberPhotoRatio(item.media_url, event.source.width, event.source.height)}
                   />
                   {videoLink ? (
                     <View style={[StyleSheet.absoluteFill, styles.videoLinkOverlay]} pointerEvents="none">
@@ -1221,13 +1249,23 @@ export const PostCard: React.FC<PostCardProps> = ({
             keyExtractor={(item, index) => `full-${item.id || item.media_url}-${index}`}
             getItemLayout={(_, index) => ({ length: SCREEN_WIDTH, offset: SCREEN_WIDTH * index, index })}
             initialScrollIndex={viewerIndex}
+            // The photo opened and its neighbours load; the rest wait until swiped to.
+            initialNumToRender={1}
+            maxToRenderPerBatch={1}
+            windowSize={3}
             onMomentumScrollEnd={(event) => {
               const index = Math.round(event.nativeEvent.contentOffset.x / SCREEN_WIDTH);
               setViewerIndex(index);
             }}
             renderItem={({ item }) => (
               <View style={styles.viewerPage}>
-                <Image source={{ uri: item.media_url }} style={styles.viewerImage} resizeMode="contain" />
+                <RemoteImage
+                  uri={item.media_url}
+                  width={FULL_SCREEN_PHOTO_PIXELS}
+                  previewWidth={POST_PHOTO_PIXELS}
+                  style={styles.viewerImage}
+                  contentFit="contain"
+                />
               </View>
             )}
           />
@@ -1294,6 +1332,7 @@ const useStyles = themedStyles((accent) => StyleSheet.create({
   },
   postVideoWrap: { width: MEDIA_WIDTH, backgroundColor: colors.black },
   postVideo: { width: MEDIA_WIDTH, aspectRatio: 16 / 9, backgroundColor: colors.black },
+  videoStart: { alignItems: 'center', justifyContent: 'center' },
   galleryDots: {
     position: 'absolute',
     bottom: 10,

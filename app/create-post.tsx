@@ -20,6 +20,7 @@ import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import { Avatar, Button, CircleButton, SheetHeader } from '../components/ui';
 import { CARD_GAP, colors, GUTTER, radius, shapes, TAP, text } from '../lib/theme';
+import { PHOTO_MAX_EDGE, pictureToUpload } from '../lib/upload-picture';
 
 const API_URL = 'https://appmychurch.com/api/v1';
 const UGC_TERMS_ACK_KEY = 'ugcTermsAcceptedGlobalApp_v1';
@@ -162,19 +163,23 @@ export default function CreatePostScreen() {
   const uploadMediaIfNeeded = async () => {
     if (assets.length === 0) return [];
 
-    const files = assets.map((asset, index) => {
-      const mimeType = asset.mimeType || (asset.type === 'video' ? 'video/mp4' : 'image/jpeg');
-      const extension = getExtensionFromMime(mimeType);
+    // Photos go up as JPEGs at most 1600 pixels long, made one at a time so a
+    // phone with little memory copes with ten. Videos go up as they are.
+    const files = [];
+    for (const [index, asset] of assets.entries()) {
+      const isVideo = asset.type === 'video';
+      const picture = isVideo ? null : await pictureToUpload(asset, PHOTO_MAX_EDGE);
+      const mimeType = picture?.mimeType || asset.mimeType || (isVideo ? 'video/mp4' : 'image/jpeg');
+      const extension = picture?.extension || getExtensionFromMime(mimeType);
       const fileName = `${user?.id || 'church-user'}-${Date.now()}-${index}.${extension}`;
-      return {
+      files.push({
         asset,
+        uploadUri: picture?.uri || asset.uri,
         fileName,
         mimeType,
-        bucket: (asset.type === 'video' ? 'amc_video_bucket' : 'amc_image_bucket') as
-          | 'amc_video_bucket'
-          | 'amc_image_bucket',
-      };
-    });
+        bucket: (isVideo ? 'amc_video_bucket' : 'amc_image_bucket') as 'amc_video_bucket' | 'amc_image_bucket',
+      });
+    }
 
     const signedRes = await axios.post(
       `${API_URL}/uploads/signed-url`,
@@ -194,7 +199,7 @@ export default function CreatePostScreen() {
         const signedUrl = signedUrls[index]?.url;
         if (!signedUrl) throw new Error('Missing upload URL');
 
-        const fileResponse = await fetch(file.asset.uri);
+        const fileResponse = await fetch(file.uploadUri);
         const blob = await fileResponse.blob();
 
         const uploadResponse = await fetch(signedUrl, {
@@ -208,7 +213,7 @@ export default function CreatePostScreen() {
         return {
           media_key: file.fileName,
           media_url: `https://storage.googleapis.com/${file.bucket}/${file.fileName}`,
-          media_size: String(file.asset.fileSize || 0),
+          media_size: String(blob.size || file.asset.fileSize || 0),
           media_type: file.mimeType,
         };
       })

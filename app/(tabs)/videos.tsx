@@ -24,10 +24,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import * as ImagePicker from 'expo-image-picker';
 import Navbar from '../../components/Navbar';
+import { RemoteImage } from '../../components/RemoteImage';
 import { Button, EmptyState, GroupLabel, Loading, SheetHeader } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { themedStyles, useAccent } from '../../lib/churchColor';
 import { CARD_GAP, colors, GUTTER, linkText, radius, shapes, TAP, text } from '../../lib/theme';
+import { widePictureWidth } from '../../lib/images';
+import { PHOTO_MAX_EDGE, pictureToUpload } from '../../lib/upload-picture';
 
 const DIRECT_MEDIA_REGEX = /\.(mp4|m4v|mov|webm|m3u8|mp3|m4a|aac|wav|ogg)(\?.*)?$/i;
 const isDirectMediaUrl = (url: string) => DIRECT_MEDIA_REGEX.test(url.trim());
@@ -121,6 +124,8 @@ const API_URL = 'https://appmychurch.com/api/v1';
 const DEFAULT_THUMBNAIL = 'https://appmychurch.com/appuser/content.jpg';
 const PAGE_SIZE = 10;
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
+/** Pixels to ask for a video's thumbnail (1080 on a phone). */
+const THUMBNAIL_PIXELS = widePictureWidth(SCREEN_WIDTH);
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -264,17 +269,14 @@ export default function VideosScreen() {
   };
 
   useEffect(() => {
-    if (token) {
-      fetchVideos(1, true, selectedPlaylistId || undefined);
-      fetchPlaylists();
-    }
+    if (token) fetchPlaylists();
   }, [token]);
 
+  // One request for the list when the tab opens (it used to ask twice), and again
+  // when the member picks another playlist.
   useEffect(() => {
-    if (token) {
-      fetchVideos(1, true, selectedPlaylistId || undefined);
-    }
-  }, [selectedPlaylistId]);
+    if (token) fetchVideos(1, true, selectedPlaylistId || undefined);
+  }, [token, selectedPlaylistId]);
 
   const onRefresh = () => {
     setRefreshing(true);
@@ -312,11 +314,6 @@ export default function VideosScreen() {
     setShowCreateModal(true);
   };
 
-  const getExtensionFromMime = (mimeType: string) => {
-    const parts = mimeType.split('/');
-    return parts.length > 1 ? parts[1] : 'bin';
-  };
-
   const pickThumbnail = async () => {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (permission.status !== 'granted') {
@@ -338,8 +335,10 @@ export default function VideosScreen() {
   const uploadThumbnailIfNeeded = async () => {
     if (!thumbnailAsset || !token) return null;
 
-    const mimeType = thumbnailAsset.mimeType || 'image/jpeg';
-    const extension = getExtensionFromMime(mimeType);
+    // A JPEG at most 1600 pixels long, not the picture at full size.
+    const picture = await pictureToUpload(thumbnailAsset, PHOTO_MAX_EDGE);
+    const mimeType = picture.mimeType;
+    const extension = picture.extension;
     const fileName = `${user?.id || 'church-user'}-video-thumb-${Date.now()}.${extension}`;
     const bucket = 'amc_image_bucket';
 
@@ -352,7 +351,7 @@ export default function VideosScreen() {
     const signedUrl = signedRes.data?.signedUrls?.[0]?.url;
     if (!signedUrl) throw new Error('Failed to get upload URL');
 
-    const fileResponse = await fetch(thumbnailAsset.uri);
+    const fileResponse = await fetch(picture.uri);
     const blob = await fileResponse.blob();
 
     const uploadResponse = await fetch(signedUrl, {
@@ -524,7 +523,7 @@ export default function VideosScreen() {
           accessibilityRole={canOpen ? 'button' : undefined}
           accessibilityLabel={canOpen ? `Play ${item.title}` : item.title}
         >
-          <Image source={{ uri: thumbnail }} style={styles.thumbnail} />
+          <RemoteImage uri={thumbnail} width={THUMBNAIL_PIXELS} style={styles.thumbnail} />
           {(item.mediaUrl || item.shareLink) && (
             <View style={[StyleSheet.absoluteFill, styles.playOverlay]}>
               <View style={styles.playButton}>

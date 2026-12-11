@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Alert,
-  Image,
+  Dimensions,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -20,8 +20,11 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { GroupLabel, SegmentedControl, SheetHeader } from './ui';
+import { RemoteImage } from './RemoteImage';
 import { themedStyles, useAccent } from '../lib/churchColor';
 import { colors, GUTTER, radius, shapes, text } from '../lib/theme';
+import { widePictureWidth } from '../lib/images';
+import { PHOTO_MAX_EDGE, pictureToUpload } from '../lib/upload-picture';
 import {
   describeRepeat,
   EventItem,
@@ -44,16 +47,13 @@ import {
 } from '../lib/events';
 
 const API_URL = 'https://appmychurch.com/api/v1';
+/** Pixels to ask for an event's picture: the same as EventDetailSheet, so the phone keeps one copy. */
+const EVENT_PICTURE_PIXELS = widePictureWidth(Dimensions.get('window').width);
 
 type PickerField = 'startDate' | 'startTime' | 'endDate' | 'endTime';
 
 /** A time of day on a throwaway date: only the hours and minutes are ever read. */
 const clock = (hours: number, minutes = 0) => new Date(2000, 0, 1, hours, minutes);
-
-const getExtensionFromMime = (mimeType: string) => {
-  const parts = mimeType.split('/');
-  return parts.length > 1 ? parts[1] : 'bin';
-};
 
 /**
  * The form an admin adds or edits an event with. It sends the same fields to
@@ -184,8 +184,10 @@ export default function EventFormSheet({
   const uploadImageIfNeeded = async () => {
     if (!asset || !token) return null;
 
-    const mimeType = asset.mimeType || 'image/jpeg';
-    const extension = getExtensionFromMime(mimeType);
+    // A JPEG at most 1600 pixels long, not the photo at full size.
+    const picture = await pictureToUpload(asset, PHOTO_MAX_EDGE);
+    const mimeType = picture.mimeType;
+    const extension = picture.extension;
     const fileName = `${userId || 'church-user'}-event-${Date.now()}.${extension}`;
     const bucket = 'amc_image_bucket';
 
@@ -198,7 +200,7 @@ export default function EventFormSheet({
     const signedUrl = signedRes.data?.signedUrls?.[0]?.url;
     if (!signedUrl) throw new Error('Failed to get upload URL');
 
-    const fileResponse = await fetch(asset.uri);
+    const fileResponse = await fetch(picture.uri);
     const blob = await fileResponse.blob();
 
     const uploadResponse = await fetch(signedUrl, {
@@ -212,7 +214,7 @@ export default function EventFormSheet({
     return {
       media_key: fileName,
       media_url: `https://storage.googleapis.com/${bucket}/${fileName}`,
-      media_size: String(asset.fileSize || 0),
+      media_size: String(blob.size || asset.fileSize || 0),
       media_type: mimeType,
     };
   };
@@ -429,7 +431,9 @@ export default function EventFormSheet({
           </View>
 
           <View style={shapes.group}>
-            {previewUri ? <Image source={{ uri: previewUri }} style={styles.preview} /> : null}
+            {previewUri ? (
+              <RemoteImage uri={previewUri} width={EVENT_PICTURE_PIXELS} style={styles.preview} />
+            ) : null}
             <TouchableOpacity style={styles.row} onPress={pickEventImage} accessibilityRole="button">
               <View style={styles.photoRow}>
                 <Ionicons name="image-outline" size={22} color={accent.azureText} />

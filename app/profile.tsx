@@ -9,6 +9,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Avatar, Button, StackHeader } from '../components/ui';
 import { useAccent } from '../lib/churchColor';
 import { colors, GUTTER, linkText, shapes, TAP, text } from '../lib/theme';
+import { pictureToUpload, PROFILE_PICTURE_EDGE } from '../lib/upload-picture';
 
 const API_URL = 'https://appmychurch.com/api/v1';
 
@@ -49,8 +50,10 @@ export default function ProfileScreen() {
   const uploadImage = async (asset: ImagePicker.ImagePickerAsset) => {
     setIsUploading(true);
     try {
-      const mimeType = asset.mimeType || 'image/jpeg';
-      const extension = mimeType.split('/')[1] || 'jpg';
+      // A 400 x 400 JPEG, not the photo at full size.
+      const picture = await pictureToUpload(asset, PROFILE_PICTURE_EDGE);
+      const mimeType = picture.mimeType;
+      const extension = picture.extension;
       const fileName = `${user?.id || 'church-user'}-${Date.now()}.${extension}`;
 
       const signedUrlRes = await axios.post(
@@ -72,7 +75,7 @@ export default function ProfileScreen() {
         throw new Error('Signed URL generation failed');
       }
 
-      const fileResponse = await fetch(asset.uri);
+      const fileResponse = await fetch(picture.uri);
       const fileBlob = await fileResponse.blob();
 
       const uploadResponse = await fetch(signedUrl, {
@@ -89,7 +92,7 @@ export default function ProfileScreen() {
       const profileData = {
         profile_picture_url: publicUrl,
         profile_picture_key: fileName,
-        profile_picture_size: String(asset.fileSize || 0),
+        profile_picture_size: String(fileBlob.size || asset.fileSize || 0),
       };
 
       await axios.put(`${API_URL}/user/profile-picture`, profileData, { headers });

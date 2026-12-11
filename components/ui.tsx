@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   ActivityIndicator,
-  Image,
   Pressable,
   StyleProp,
   StyleSheet,
@@ -15,7 +14,9 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Accent } from '../lib/accent';
 import { useAccent } from '../lib/churchColor';
+import { smallPictureWidth } from '../lib/images';
 import { colors, GUTTER, initialsOf, radius, TAP, text } from '../lib/theme';
+import { RemoteImage } from './RemoteImage';
 
 /**
  * The parts every screen is built from. Keep this file identical in both phone
@@ -42,7 +43,7 @@ export function Avatar({
 }) {
   const shape = { width: size, height: size, borderRadius: size / 2 };
   if (uri) {
-    return <Image source={{ uri }} style={[shape, styles.avatarImage, style as any]} />;
+    return <RemoteImage uri={uri} width={smallPictureWidth(size)} style={[shape, styles.avatarImage, style as any]} />;
   }
   return (
     <View style={[shape, styles.avatarFallback, style]}>
@@ -72,9 +73,10 @@ export function Tile({
   const shape = { width: size, height: size, borderRadius: Math.round(size * 0.28) };
   if (uri) {
     return (
-      <Image
-        source={{ uri }}
-        resizeMode={fit}
+      <RemoteImage
+        uri={uri}
+        width={smallPictureWidth(size)}
+        contentFit={fit}
         style={[shape, fit === 'contain' ? styles.logoImage : styles.avatarImage]}
       />
     );

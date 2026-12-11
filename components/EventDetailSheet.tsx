@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   ActivityIndicator,
-  Image,
+  Dimensions,
   Linking,
   Modal,
   Platform,
@@ -14,8 +14,10 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Avatar, CircleButton, IconName } from './ui';
+import { RemoteImage } from './RemoteImage';
 import { themedStyles, useAccent } from '../lib/churchColor';
 import { colors, GUTTER, radius, text } from '../lib/theme';
+import { widePictureWidth } from '../lib/images';
 import {
   countRsvps,
   EventItem,
@@ -32,6 +34,8 @@ import {
 } from '../lib/events';
 
 const URL_REGEX = /(https?:\/\/[^\s]+)/gi;
+/** Pixels to ask for the event's picture: the same as EventFormSheet, so the phone keeps one copy. */
+const EVENT_PICTURE_PIXELS = widePictureWidth(Dimensions.get('window').width);
 
 /**
  * One event, opened from the list or the calendar: its photo, when and where,
@@ -72,7 +76,7 @@ export default function EventDetailSheet({
         <View style={styles.root}>
           <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}>
             {event.mediaUrl ? (
-              <Image source={{ uri: event.mediaUrl }} style={styles.photo} />
+              <RemoteImage uri={event.mediaUrl} width={EVENT_PICTURE_PIXELS} style={styles.photo} />
             ) : (
               <View style={{ height: topInset + 56 }} />
             )}
