@@ -493,3 +493,32 @@ T.J., 2026-12-09: the tabs are Home, Videos, Events, Groups, Give. And when the 
 - Store files: `tmp/builds/church-app-1.5.6.ipa` and `church-app-1.5.6.aab`. Each bundle was opened and checked for `video_link` and `Open video`; the iPhone Info.plist says 1.5.6.
 - Checks: both apps' `npm run typecheck` and `npm test` (62 tests each), website `npx tsc --noEmit`, `npm test` (585 tests) and `npm run build`; iOS Expo export for both apps. **Not checked on a phone:** actually tapping a video thumbnail.
 - The four builds came from `tmp/store-submit/build-all-1.5.6.sh`. It needs `PATH=/opt/homebrew/bin:$PATH` (fastlane) and `ANDROID_HOME=$HOME/Library/Android/sdk`; the old script had neither on this shell's path.
+
+## 2026-12-11 12:00:00
+
+## Speed, release 1: small pictures, kept on the phone (committed, not released)
+
+T.J., 2026-12-11: the apps "take forever to load". He approved a plan in two app releases: first small pictures (this one), then saved data and background loading of the other tabs and of comments. No version number was changed and nothing was built for the stores. Both apps have the same change; the files below are identical in both.
+
+### What changed
+- `expo-image` and `expo-image-manipulator` added with `npx expo install` (SDK 58); `expo-image` is in `app.json` plugins. They are native modules: a store build prebuilds every time and picks them up; a local `ios/` folder needs `pod install` (`npx expo run:ios` runs it).
+- `components/RemoteImage.tsx` draws every remote picture: Avatar and Tile (`components/ui.tsx`), post photos and the full-screen viewer, video thumbnails, event pictures. It loads `resizedImageUrl(url, width)` from `lib/images.ts`: `https://appmychurch.com/_next/image?url=<address>&w=<width>&q=75`, only for the two upload buckets, the width rounded up to one Next.js 14 accepts, asking for WebP. HEIC is fetched straight from storage (the resizer sends it back whole). On any error it loads the original address, as before. Pictures stay in memory and on disk (`cachePolicy="memory-disk"`). The praying hands keep React Native's `Image`.
+- Widths: post photos, event pictures and thumbnails 1080 on every phone (more on an iPad); full screen 1920, showing the 1080 copy while it loads; profile pictures, logos and group covers three times their size, at least 128 (so a member's picture is one download at 30 to 40 points).
+- PostCard: a photo's shape comes from the loaded picture (`onLoad`), not `Image.getSize`; a post's gallery loads the photo in view and the next one only. A feed video shows a "Play video" button, and the player is made only after the tap.
+- Uploads (`lib/upload-picture.ts`): post photos, event pictures and video thumbnails become JPEGs at most 1600 pixels long, profile pictures 400 x 400, quality 0.75. File names are unchanged apart from the extension (`jpg`); the server still needs `<member id>-` at the start. If the copy cannot be made, the picture is sent as chosen. `media_size` is now the size actually uploaded.
+- The Videos tab asks for its list once when it opens (it asked twice).
+- `tests/images.test.mjs`, in `npm test`.
+
+### Measured through the resizer (2026-12-11, from T.J.'s Mac)
+- A 2.6 MB JPEG feed photo: 219 KB JPEG at w=1080, 147 KB as WebP. First request about 0.9 s, then 0.2 s from Vercel's cache.
+- A 1.2 MB PNG: 242 KB at w=1080. A 295 KB profile picture: 8 KB at w=128.
+- A 2.4 MB HEIC: answered 200 with the same 2.4 MB HEIC, which is why the app skips the resizer for HEIC.
+- The copies come back with `Cache-Control: public, max-age=3600`: Next.js keeps the larger of `images.minimumCacheTTL` (60 s by default) and storage's `max-age=3600`, so Vercel makes a copy again after an hour. A long `minimumCacheTTL` in the website's `next.config.mjs` would mean far fewer resizes.
+
+### Depends on the website
+- `next.config.mjs` must keep `storage.googleapis.com` in `images.remotePatterns`, and `RESIZER_WIDTHS` in `lib/images.ts` must match the widths it accepts (Next.js 14's defaults today). A width it does not accept is refused, and the app then loads the full-size original.
+
+### Checked, 2026-12-11
+- Both apps: `npm run typecheck` and `npm test` pass (the new file adds 14 tests); the website's `npm test` passes (587, including the test that reads both apps' upload code); the CC Church app bundles for iOS (`npx expo export`).
+- This app as a Release build on the iPhone 16 Pro simulator, signed in to the Grace Church demo: Home photos arrive as 1080-pixel WebP copies (22 to 48 KB in the phone's picture cache) and take their own shape; a photo opens full screen; an event's picture shows; the Videos tab's thumbnails (YouTube pictures for that church) load as they are.
+- **Not checked:** the "Play video" box on a phone (the demo church has no video post), an upload (it would post to a real church), Android, and the fall-back to the original when the resizer refuses.
